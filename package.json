@@ -1,0 +1,22 @@
+{
+  "name": "zyren-companion",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ŽYREN Companion v1.0 — Zero-trust, $0/no-card, Hexagonal Modular Monolith lifelong personal AI memory & companion on Cloudflare Workers + D1 + MCP + Private PWA.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate:local": "wrangler d1 migrations apply zyren_memory_db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply zyren_memory_db --remote"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "latest",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0",
+    "wrangler": "^4.0.0"
+  }
+}

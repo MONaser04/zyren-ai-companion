@@ -1,0 +1,28 @@
+# Secrets, Personal Config & Local State (NEVER COMMIT!)
+.dev.vars
+.env
+.env.*
+!.dev.vars.example
+wrangler.toml
+!wrangler.example.toml
+*.bak
+*.log
+
+# Dependencies & Build Artifacts
+node_modules/
+.wrangler/
+dist/
+coverage/
+
+# Local Rebuilt SQLite Snapshots & Backups
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+vault_local/
+
+# OS & Editor Noise
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

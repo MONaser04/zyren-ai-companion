@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#070B14" />
+  <title>ŽYREN Companion — Sovereign Lifelong AI</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/brand/favicon-32x32.png" />
+  <link rel="apple-touch-icon" href="/brand/zyren-icon-2d.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-blueprint-grid" aria-hidden="true"></div>
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <!-- AUTH UNLOCK GATE -->
+  <div id="auth-gate" class="auth-gate">
+    <div class="frame-card auth-card">
+      <div class="auth-emblem-wrap">
+        <img src="/brand/zyren-mark-2d.png" alt="ŽYREN" class="auth-logo" width="60" height="60" />
+      </div>
+      <div class="auth-heading">
+        <div class="brand-lockup-center">
+          <span class="brand-word">ŽYREN</span>
+          <span class="brand-tag">COMPANION</span>
+        </div>
+        <p class="auth-sub">Zero-Trust Sovereign Memory · Edge Serverless v1.0</p>
+      </div>
+      <form id="auth-form" autocomplete="off">
+        <label for="token-input" class="field-label">ACCESS TOKEN</label>
+        <div class="input-with-icon">
+          <svg class="input-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          <input
+            id="token-input"
+            type="password"
+            class="input"
+            placeholder="Paste your COMPANION_BEARER_TOKEN..."
+            required
+          />
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Unlock Workspace</button>
+      </form>
+      <p id="auth-error" class="error-text" role="alert"></p>
+      <p class="auth-footnote">
+        Token stays in this browser only. Keep passwords and banking secrets in Bitwarden or KeePassXC.
+      </p>
+    </div>
+  </div>
+
+  <!-- MAIN WORKSPACE SHELL -->
+  <div id="app-shell" class="workspace hidden">
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- COLLAPSIBLE LEFT SIDEBAR (WORKS ON DESKTOP + MOBILE!) -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand-lockup">
+          <img src="/brand/zyren-mark-2d.png" alt="ŽYREN" class="brand-mark" width="28" height="28" />
+          <span class="brand-word">ŽYREN</span>
+          <span class="brand-tag">COMPANION</span>
+        </div>
+        <button id="btn-collapse-sidebar" type="button" class="icon-btn" title="Collapse sidebar" aria-label="Collapse sidebar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="M15 9l-3 3 3 3"/></svg>
+        </button>
+      </div>
+
+      <button id="btn-new-chat" type="button" class="btn btn-primary btn-new-chat">
+        <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span>New Chat</span>
+      </button>
+
+      <nav class="side-nav" aria-label="Primary Navigation">
+        <button class="side-item active" data-view="chat" type="button">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Chat</span>
+        </button>
+        <button class="side-item" data-view="memories" type="button">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+          <span>Memory Vault</span>
+        </button>
+        <button class="side-item" data-view="profile" type="button">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>
+          <span>Living Profile</span>
+        </button>
+        <button class="side-item" data-view="diffs" type="button">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+          <span>Dreaming Inbox</span>
+          <span id="diff-badge" class="pill-count hidden">0</span>
+        </button>
+        <button class="side-item" data-view="settings" type="button">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+          <span>Models &amp; Keys</span>
+          <span id="keys-alert-dot" class="alert-dot hidden" title="Add API keys to unlock more models"></span>
+        </button>
+      </nav>
+
+      <!-- PERSISTENT CONVERSATIONS LIST -->
+      <div class="side-section">
+        <div class="side-label">RECENT CHATS</div>
+        <div id="sidebar-chats" class="side-list"></div>
+      </div>
+
+      <!-- MEMORY SPACES -->
+      <div class="side-section side-section-compact">
+        <div class="side-label">SPACES</div>
+        <div id="sidebar-spaces" class="side-list"></div>
+      </div>
+
+      <!-- COMPACT VAULT FOOTER -->
+      <div class="sidebar-footer">
+        <div class="vault-mini frame-card">
+          <div class="vault-mini-row">
+            <span id="backup-dot" class="status-dot muted"></span>
+            <span id="backup-label" class="vault-mini-text">Vault: D1 Live</span>
+          </div>
+          <div id="quota-label" class="mono-muted">D1: -- / 60,000</div>
+          <div class="vault-mini-actions">
+            <button id="btn-sync-now" type="button" class="btn btn-ghost btn-xs" title="Push delta backup to GitHub Vault">
+              <svg class="btn-svg-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              <span>Sync</span>
+            </button>
+            <button id="btn-lock" type="button" class="btn btn-ghost btn-xs" title="Lock workspace">
+              <svg class="btn-svg-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span>Lock</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- RIGHT WORKSPACE AREA -->
+    <div class="workspace-main">
+      <!-- MINIMAL TOPBAR -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btn-toggle-sidebar" type="button" class="icon-btn" title="Toggle sidebar" aria-label="Toggle sidebar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>
+          </button>
+
+          <!-- 1-TAP BACK TO ACTIVE CHAT (SHOWN AUTOMATICALLY ON ALL NON-CHAT SCREENS!) -->
+          <button id="btn-back-to-chat" type="button" class="icon-pill-btn btn-back-chat hidden" title="Return to active chat" aria-label="Back to Chat">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+            <span>Chat</span>
+          </button>
+
+          <!-- INLINE MODEL SWITCHER PILL -->
+          <div class="model-picker-wrap">
+            <button id="btn-model-pill" type="button" class="model-pill" aria-expanded="false">
+              <span id="active-provider-dot" class="status-dot ok"></span>
+              <span id="active-model-label" class="model-pill-text">Loading model...</span>
+              <svg class="chev-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+
+            <div id="model-popover" class="model-popover frame-card hidden">
+              <div class="popover-head">
+                <span class="mono-label">ACTIVE CHAT ENGINE</span>
+                <button id="btn-open-keys-from-pop" type="button" class="link-btn">Manage Keys →</button>
+              </div>
+              <label class="field-label" for="pop-provider-select">PROVIDER</label>
+              <select id="pop-provider-select" class="input input-sm"></select>
+
+              <label class="field-label" for="pop-model-select">MODEL</label>
+              <select id="pop-model-select" class="input input-sm"></select>
+
+              <label class="field-label" for="pop-custom-model">CUSTOM MODEL ID</label>
+              <div class="inline-row">
+                <input id="pop-custom-model" type="text" class="input input-sm" placeholder="Type any model ID..." />
+                <button id="btn-pop-fetch-models" type="button" class="btn btn-ghost btn-xs" title="Fetch live models from provider API">Fetch</button>
+              </div>
+
+              <label class="field-label" for="pop-thinking-select">OFFICIAL THINKING LEVEL</label>
+              <select id="pop-thinking-select" class="input input-sm"></select>
+              <p id="pop-thinking-note" class="popover-note"></p>
+
+              <p id="pop-privacy-note" class="popover-note"></p>
+            </div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button id="btn-compact-chat" type="button" class="icon-btn" title="Compact long conversation context into rolling summary" aria-label="Compact conversation context">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          </button>
+          <button id="btn-export-chat" type="button" class="icon-btn" title="Export current chat as Markdown" aria-label="Export chat as Markdown">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </button>
+          <button id="btn-top-new-chat" type="button" class="icon-btn" title="Start new conversation" aria-label="New Chat">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
+          <button id="btn-top-live" type="button" class="icon-pill-btn btn-live" title="Toggle inline Gemini 4 Live Voice inside this chat">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 7v10"/><path d="M20 10v4"/></svg>
+            <span>Live</span>
+          </button>
+          <button id="btn-top-settings" type="button" class="icon-btn" title="Models & API Keys (tap again to return to Chat)" aria-label="Models and API Keys">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- VIEW 1: FLAGSHIP CHAT (WITH INLINE NON-BLOCKING GEMINI 4 LIVE DOCK!) -->
+      <section id="view-chat" class="view active">
+        <div id="chat-scroll" class="chat-scroll">
+          <div id="welcome-hero" class="welcome-hero">
+            <div class="welcome-orb">
+              <img src="/brand/zyren-mark-2d.png" alt="ŽYREN" width="60" height="60" />
+            </div>
+            <h1>ŽYREN Companion</h1>
+            <p class="welcome-sub">
+              Your sovereign AI companion with permanent memory across every device and IDE.
+            </p>
+            <div id="starter-grid" class="starter-grid"></div>
+          </div>
+
+          <div id="chat-feed" class="chat-feed" aria-live="polite"></div>
+        </div>
+
+        <!-- BOTTOM DOCK: INLINE LIVE BAR + FLOATING CAPSULE COMPOSER -->
+        <div class="composer-dock">
+          <!-- NON-BLOCKING INLINE GEMINI 4 LIVE DOCK (TALK LIVE + TYPE TEXT SIMULTANEOUSLY!) -->
+          <div id="live-dock" class="live-dock frame-card hidden">
+            <div class="live-dock-left">
+              <div id="live-orb" class="live-mini-orb">
+                <div class="live-mini-ring"></div>
+                <img src="/brand/zyren-mark-2d.png" alt="Live" width="22" height="22" />
+              </div>
+              <div class="live-dock-info">
+                <div class="live-dock-title-row">
+                  <span class="brand-tag">GEMINI 4 LIVE</span>
+                  <span id="live-status-pill" class="live-dock-status">Ready</span>
+                </div>
+                <div id="live-interaction-pill" class="mono-muted hidden">Deep Reasoning: IN_PROGRESS</div>
+              </div>
+            </div>
+
+            <div class="live-dock-controls">
+              <div id="live-thinking-pills" class="segmented segmented-sm" title="Gemini 4 Live Thinking Level">
+                <button type="button" class="seg-btn active" data-level="MINIMAL">Min</button>
+                <button type="button" class="seg-btn" data-level="LOW">Low</button>
+                <button type="button" class="seg-btn" data-level="MEDIUM">Med</button>
+                <button type="button" class="seg-btn" data-level="HIGH">High</button>
+              </div>
+              <select id="live-voice-select" class="input input-xs live-voice-sel" title="Gemini 4 Live Voice"></select>
+              <button id="btn-live-connect" type="button" class="btn btn-primary btn-xs">Start</button>
+              <button id="btn-live-camera" type="button" class="icon-btn icon-btn-sm hidden" title="Stream live camera vision into Gemini 4 Live (Proactive Video)" aria-label="Toggle live camera">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+              </button>
+              <button id="btn-live-cam-flip" type="button" class="icon-btn icon-btn-sm hidden" title="Flip front/rear camera" aria-label="Flip camera">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              </button>
+              <button id="btn-live-mute" type="button" class="icon-btn icon-btn-sm hidden" title="Mute / Unmute microphone" aria-label="Toggle microphone mute">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+              </button>
+              <button id="btn-live-hangup" type="button" class="icon-btn icon-btn-sm btn-danger hidden" title="End Live session and save to memory" aria-label="End Live session">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+              </button>
+              <button id="btn-live-close-dock" type="button" class="icon-btn icon-btn-sm" title="Close Live dock" aria-label="Close Live dock">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+              </button>
+            </div>
+            <video id="live-camera-preview" class="live-cam-pip hidden" autoplay playsinline muted></video>
+          </div>
+
+          <div id="transcribe-banner" class="transcribe-banner hidden">
+            <span class="live-pulse"></span>
+            <span id="transcribe-status-text">Streaming via gemini-transcribe-live-1...</span>
+          </div>
+
+          <!-- FLOATING CAPSULE COMPOSER WITH CRISP 2026 SVG ICONS -->
+          <form id="chat-form" class="composer-capsule">
+            <div id="attachment-strip" class="attachment-strip hidden"></div>
+            <input id="file-attach-input" type="file" multiple class="hidden" />
+
+            <textarea
+              id="chat-input"
+              rows="1"
+              dir="auto"
+              placeholder="Ask ŽYREN anything..."
+            ></textarea>
+
+            <div class="composer-toolbar">
+              <div class="composer-left">
+                <!-- UNIVERSAL ATTACH BUTTON (IMAGES / VIDEO / AUDIO / PDF / DOCX / XLSX / CODE / DLL) -->
+                <button
+                  id="btn-attach"
+                  type="button"
+                  class="chip-icon-btn"
+                  title="Attach images, video, audio, PDF, Word, Excel, PowerPoint, code, or DLL/binary files"
+                  aria-label="Attach files"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                </button>
+
+                <!-- LIVE WEB SEARCH TOGGLE -->
+                <button
+                  id="btn-web-toggle"
+                  type="button"
+                  class="chip-btn"
+                  title="Toggle live Internet Web Search (native Google Search on Gemini, native web_search on Anthropic, Tavily/keyless fallback on all others)"
+                  aria-pressed="false"
+                >
+                  <svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                  <span>Web</span>
+                </button>
+
+                <!-- OFFICIAL PER-MODEL THINKING SELECTOR (AUTO-HIDDEN WHEN MODEL DOES NOT SUPPORT THINKING) -->
+                <div id="composer-thinking-wrap" class="chip-select-wrap hidden" title="Official API thinking/reasoning level for the selected model">
+                  <svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 4.44-1.54Z"/><path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-4.44-1.54Z"/></svg>
+                  <select id="chat-thinking-select" class="chip-select" aria-label="Official model thinking level"></select>
+                </div>
+
+                <div class="chip-input-wrap">
+                  <svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>
+                  <input
+                    id="space-input"
+                    type="text"
+                    class="chip-input"
+                    placeholder="space"
+                    title="Optional memory folder tag (leave blank for automatic routing)"
+                  />
+                </div>
+                <button
+                  id="btn-private-toggle"
+                  type="button"
+                  class="chip-btn chip-private-btn"
+                  title="Private Note: saves directly to your encrypted vault without sending to any external AI or MCP"
+                  aria-pressed="false"
+                >
+                  <svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                  <span>Private</span>
+                </button>
+              </div>
+
+              <div class="composer-right">
+                <!-- ICON-ONLY MIC TRANSCRIBE BUTTON (`gemini-transcribe-live-1`) -->
+                <button
+                  id="btn-mic-transcribe"
+                  type="button"
+                  class="round-icon-btn"
+                  title="Voice-to-Text Transcribe (gemini-transcribe-live-1)"
+                  aria-label="Voice-to-Text Transcribe"
+                >
+                  <svg id="mic-svg-idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                  <svg id="mic-svg-stop" class="hidden" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
+                </button>
+
+                <!-- ICON-ONLY WAVEFORM LIVE VOICE BUTTON (`gemini-4-live`) -->
+                <button
+                  id="btn-composer-live"
+                  type="button"
+                  class="round-icon-btn round-live-btn"
+                  title="Real-Time Voice Mode (gemini-4-live)"
+                  aria-label="Real-Time Voice Mode"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 7v10"/><path d="M20 10v4"/></svg>
+                </button>
+
+                <!-- ICON-ONLY ARROW-UP SEND BUTTON -->
+                <button
+                  id="btn-send"
+                  type="submit"
+                  class="round-icon-btn round-send-btn"
+                  title="Send message"
+                  aria-label="Send message"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- VIEW 2: MEMORY VAULT -->
+      <section id="view-memories" class="view">
+        <div class="view-container">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">BI-TEMPORAL CANONICAL ENGLISH BRAIN</div>
+              <h2>Memory Vault</h2>
+            </div>
+            <div class="inline-row">
+              <select id="embed-select" class="input input-sm" title="Active Semantic Search Engine">
+                <option value="cloudflare_bge_m3">Cloudflare bge-m3 (Free)</option>
+                <option value="nvidia_nim">NVIDIA NIM Embed</option>
+                <option value="disabled">FTS5 Only</option>
+              </select>
+              <button id="btn-rebuild-vecs" type="button" class="btn btn-ghost btn-sm">Rebuild Vectors</button>
+            </div>
+          </div>
+
+          <form id="search-form" class="search-bar frame-card">
+            <div class="input-with-icon flex-1">
+              <svg class="input-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+              <input
+                id="memory-search-input"
+                type="search"
+                class="input"
+                dir="auto"
+                placeholder="Hybrid search memories in any language..."
+              />
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm">Search</button>
+          </form>
+
+          <div id="space-pills" class="space-pills"></div>
+          <div id="facts-list" class="card-stack"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: LIVING PROFILE ANCHOR -->
+      <section id="view-profile" class="view">
+        <div class="view-container">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">LAYER 0 · ALWAYS-IN-CONTEXT IDENTITY</div>
+              <h2>Living Profile Anchor</h2>
+              <p id="profile-meta" class="muted">Deterministically rebuilt from active approved facts.</p>
+            </div>
+            <div class="inline-row">
+              <button id="btn-profile-regen" type="button" class="btn btn-ghost btn-sm">Regenerate</button>
+              <button id="btn-profile-save" type="button" class="btn btn-primary btn-sm">Save Edit</button>
+            </div>
+          </div>
+          <div class="frame-card profile-wrap">
+            <textarea id="profile-editor" class="profile-editor" rows="18"></textarea>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: DREAMING DIFF INBOX -->
+      <section id="view-diffs" class="view">
+        <div class="view-container">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">SLEEP-TIME CONSOLIDATION · HUMAN-IN-THE-LOOP</div>
+              <h2>Dreaming Diff Inbox</h2>
+              <p class="muted">Approve or reject proposed updates before any historical fact is superseded.</p>
+            </div>
+            <button id="btn-run-dream" type="button" class="btn btn-primary btn-sm">Run Dreaming Pass</button>
+          </div>
+          <div id="diffs-list" class="card-stack"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: MODELS, MULTI-PROTOCOL PROVIDERS & GITHUB VAULT -->
+      <section id="view-settings" class="view">
+        <div class="view-container">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">MULTI-PROTOCOL PROVIDER VAULT &amp; LIVE VOICE CONFIG</div>
+              <h2>Models &amp; API Keys</h2>
+              <p class="muted">
+                Encrypted with AES-256-GCM (derived from your Bearer token) in Cloudflare D1 — sign in on any phone or PC to restore all keys, models, and preferences automatically. Never exported to GitHub.
+              </p>
+            </div>
+            <div class="inline-row">
+              <button id="btn-clear-keys" type="button" class="btn btn-danger btn-sm">Clear Keys</button>
+              <button id="btn-save-settings" type="button" class="btn btn-primary btn-sm">Save All Settings</button>
+            </div>
+          </div>
+
+          <div class="settings-grid">
+            <!-- GOOGLE GEMINI (LIVE + TRANSCRIBE + NATIVE CHAT) -->
+            <div class="frame-card setting-card">
+              <div class="card-title-row">
+                <h3>Google Gemini (Live + Transcribe + Chat)</h3>
+                <span id="badge-key-gemini" class="mini-badge">Not Set</span>
+              </div>
+              <p class="muted">
+                Native Gemini REST + WebSocket. Powers <code>gemini-4-live</code>, <code>gemini-transcribe-live-1</code>, and Gemini text models.
+              </p>
+              <label class="field-label" for="key-gemini">GEMINI API KEY</label>
+              <input id="key-gemini" type="password" class="input input-sm" placeholder="AIza..." autocomplete="off" />
+
+              <div class="two-col">
+                <div>
+                  <label class="field-label" for="cfg-transcribe-model">MIC TRANSCRIBE MODEL</label>
+                  <select id="cfg-transcribe-model" class="input input-sm">
+                    <option value="gemini-transcribe-live-1">gemini-transcribe-live-1</option>
+                    <option value="gemini-3.5-transcribe-live">gemini-3.5-transcribe-live</option>
+                    <option value="groq_whisper">Groq Whisper (Fallback)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="cfg-live-thinking">GEMINI 4 LIVE THINKING</label>
+                  <select id="cfg-live-thinking" class="input input-sm">
+                    <option value="MINIMAL">MINIMAL (Fastest)</option>
+                    <option value="LOW">LOW (Light)</option>
+                    <option value="MEDIUM">MEDIUM (Balanced)</option>
+                    <option value="HIGH">HIGH (Deep)</option>
+                  </select>
+                </div>
+              </div>
+
+              <label class="field-label" for="cfg-live-voice">GEMINI 4 LIVE VOICE</label>
+              <div class="inline-row">
+                <select id="cfg-live-voice" class="input input-sm flex-1"></select>
+                <button id="btn-load-voices" type="button" class="btn btn-ghost btn-xs">Load 2,000+ Voices</button>
+              </div>
+            </div>
+
+            <!-- NVIDIA NIM -->
+            <div class="frame-card setting-card">
+              <div class="card-title-row">
+                <h3>NVIDIA NIM (Free ~40 RPM)</h3>
+                <span id="badge-key-nvidia" class="mini-badge">Not Set</span>
+              </div>
+              <p class="muted">
+                Free personal developer tier at <code>build.nvidia.com</code> (no card). Powers Nemotron / DeepSeek / Qwen + optional Embed/Rerank.
+              </p>
+              <label class="field-label" for="key-nvidia">NVIDIA API KEY</label>
+              <input id="key-nvidia" type="password" class="input input-sm" placeholder="nvapi-..." autocomplete="off" />
+              <div class="inline-row mt-6">
+                <button id="btn-fetch-nvidia" type="button" class="btn btn-ghost btn-xs">Fetch Live Models</button>
+              </div>
+            </div>
+
+            <!-- GROQ FREE (ZDR) -->
+            <div class="frame-card setting-card">
+              <div class="card-title-row">
+                <h3>Groq Free (Ultra-Fast + ZDR)</h3>
+                <span id="badge-key-groq" class="mini-badge">Not Set</span>
+              </div>
+              <p class="muted">
+                Enable <strong>Zero Data Retention</strong> in <code>Groq Console → Data Controls</code>. Powers Llama/Qwen chat &amp; Whisper fallback.
+              </p>
+              <label class="field-label" for="key-groq">GROQ API KEY</label>
+              <input id="key-groq" type="password" class="input input-sm" placeholder="gsk_..." autocomplete="off" />
+              <div class="inline-row mt-6">
+                <button id="btn-fetch-groq" type="button" class="btn btn-ghost btn-xs">Fetch Live Models</button>
+              </div>
+            </div>
+
+            <!-- ANTHROPIC CLAUDE NATIVE -->
+            <div class="frame-card setting-card">
+              <div class="card-title-row">
+                <h3>Anthropic Claude (Native Messages API)</h3>
+                <span id="badge-key-anthropic" class="mini-badge">Not Set</span>
+              </div>
+              <p class="muted">
+                Direct native Anthropic <code>/v1/messages</code> protocol — no OpenAI proxy needed.
+              </p>
+              <label class="field-label" for="key-anthropic">ANTHROPIC API KEY</label>
+              <input id="key-anthropic" type="password" class="input input-sm" placeholder="sk-ant-..." autocomplete="off" />
+              <div class="inline-row mt-6">
+                <button id="btn-fetch-anthropic" type="button" class="btn btn-ghost btn-xs">Fetch Live Models</button>
+              </div>
+            </div>
+
+            <!-- LIVE WEB SEARCH & URL READER (OPTIONAL FREE TAVILY KEY FOR NON-GEMINI MODELS) -->
+            <div class="frame-card setting-card">
+              <div class="card-title-row">
+                <h3>Live Web Search &amp; URL Reader</h3>
+                <span id="badge-key-tavily" class="mini-badge ok">Ready</span>
+              </div>
+              <p class="muted">
+                Google Gemini uses native <strong>Google Search + URL Context</strong> automatically, and Anthropic uses native <code>web_search</code>. Other providers use built-in keyless search + Jina Reader, or add an optional free <strong>Tavily</strong> key (1,000 searches/mo, no card) for higher accuracy.
+              </p>
+              <label class="field-label" for="key-tavily">OPTIONAL TAVILY API KEY (FREE TIER)</label>
+              <input id="key-tavily" type="password" class="input input-sm" placeholder="tvly-..." autocomplete="off" />
+            </div>
+
+            <!-- ADD ANY CUSTOM PROVIDER (MULTI-PROTOCOL: OPENAI / ANTHROPIC / GEMINI / COHERE) -->
+            <div class="frame-card setting-card setting-card-wide">
+              <div class="card-title-row">
+                <h3>Add Any Custom AI Provider (Multi-Protocol)</h3>
+                <span class="mini-badge ok">OpenAI · Anthropic · Gemini · Cohere</span>
+              </div>
+              <p class="muted">
+                Connect OpenRouter, DeepSeek, Cohere, Mistral, xAI, Ollama, LM Studio, or any Anthropic/Gemini-compatible endpoint — unlimited providers supported.
+              </p>
+              <div class="custom-builder">
+                <div>
+                  <label class="field-label" for="new-prov-label">NAME</label>
+                  <input id="new-prov-label" type="text" class="input input-sm" placeholder="e.g. DeepSeek / Cohere / Ollama" />
+                </div>
+                <div>
+                  <label class="field-label" for="new-prov-proto">API PROTOCOL</label>
+                  <select id="new-prov-proto" class="input input-sm">
+                    <option value="openai">OpenAI Compatible (/chat/completions)</option>
+                    <option value="anthropic">Anthropic Native (/v1/messages)</option>
+                    <option value="gemini_native">Google Gemini Native (:generateContent)</option>
+                    <option value="cohere">Cohere v2 Native (/v2/chat)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="new-prov-url">BASE URL</label>
+                  <input id="new-prov-url" type="url" class="input input-sm" placeholder="https://api.deepseek.com/v1" />
+                </div>
+                <div>
+                  <label class="field-label" for="new-prov-model">DEFAULT MODEL</label>
+                  <input id="new-prov-model" type="text" class="input input-sm" placeholder="deepseek-chat" />
+                </div>
+                <div>
+                  <label class="field-label" for="new-prov-key">API KEY (OPTIONAL FOR LOCAL)</label>
+                  <input id="new-prov-key" type="password" class="input input-sm" placeholder="sk-..." autocomplete="off" />
+                </div>
+                <div class="align-end">
+                  <button id="btn-add-custom-provider" type="button" class="btn btn-primary btn-sm btn-block">+ Add Provider</button>
+                </div>
+              </div>
+              <div id="custom-providers-list" class="custom-prov-list"></div>
+            </div>
+
+            <!-- CONNECT ANTIGRAVITY, CLAUDE CODE & OPENCODE VIA REMOTE MCP -->
+            <div id="mcp-connect-card" class="frame-card setting-card setting-card-wide">
+              <div class="card-title-row">
+                <h3>Connect IDEs &amp; Agents (Shared Sovereign Memory via MCP)</h3>
+                <span class="mini-badge ok">Streamable HTTP · Live Sync</span>
+              </div>
+              <p class="muted">
+                Connect Antigravity, Claude Code, or OpenCode once to your private <code>/mcp</code> endpoint. Every memory saved from your phone or any IDE is instantly shared in real time.
+              </p>
+              <label class="field-label" for="mcp-endpoint-display">YOUR REMOTE MCP ENDPOINT</label>
+              <div class="inline-row">
+                <input id="mcp-endpoint-display" type="text" class="input input-sm flex-1" readonly />
+                <button id="btn-copy-mcp-url" type="button" class="btn btn-ghost btn-xs">Copy URL</button>
+              </div>
+              <div class="three-col mt-6">
+                <div class="mcp-snippet-box">
+                  <div class="card-title-row">
+                    <span class="mono-label">CLAUDE CODE CLI</span>
+                    <button id="btn-copy-claude-code" type="button" class="link-btn">Copy</button>
+                  </div>
+                  <pre id="snippet-claude-code" class="mcp-pre"></pre>
+                </div>
+                <div class="mcp-snippet-box">
+                  <div class="card-title-row">
+                    <span class="mono-label">OPENCODE (opencode.json)</span>
+                    <button id="btn-copy-opencode" type="button" class="link-btn">Copy</button>
+                  </div>
+                  <pre id="snippet-opencode" class="mcp-pre"></pre>
+                </div>
+                <div class="mcp-snippet-box">
+                  <div class="card-title-row">
+                    <span class="mono-label">ANTIGRAVITY MCP CONFIG</span>
+                    <button id="btn-copy-antigravity" type="button" class="link-btn">Copy</button>
+                  </div>
+                  <pre id="snippet-antigravity" class="mcp-pre"></pre>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3-2-1 GITHUB PRIVATE VAULT WITH 60-SECOND GUIDED WALKTHROUGH & TEST BUTTON -->
+            <div class="frame-card setting-card setting-card-wide">
+              <div class="card-title-row">
+                <h3>3-2-1 Sovereign GitHub Private Vault</h3>
+                <span id="badge-key-github" class="mini-badge">Not Set</span>
+              </div>
+              <p class="muted">
+                Automatically backs up your memories as plain English JSONL + Markdown so you own your data forever, independent of Cloudflare.
+              </p>
+
+              <details class="setup-guide">
+                <summary>How to set this up in 60 seconds (3 simple steps)</summary>
+                <ol class="guide-steps">
+                  <li>
+                    Create a new <strong>Private</strong> empty repository on GitHub at
+                    <a href="https://github.com/new" target="_blank" rel="noopener noreferrer">github.com/new</a>
+                    (for example: <code>zyren-memory-vault</code>), then enter <code>your-username/zyren-memory-vault</code> below.
+                  </li>
+                  <li>
+                    Open
+                    <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHub Fine-Grained Tokens</a>,
+                    select <strong>Only select repositories</strong> → choose your vault repo → under <strong>Repository permissions</strong> set <strong>Contents: Read and write</strong> → click <strong>Generate token</strong>.
+                  </li>
+                  <li>
+                    Paste the generated <code>github_pat_...</code> token below and click <strong>Test &amp; Verify Connection</strong>.
+                  </li>
+                </ol>
+              </details>
+
+              <div class="three-col">
+                <div>
+                  <label class="field-label" for="cfg-github-repo">PRIVATE REPO (owner/repo)</label>
+                  <input id="cfg-github-repo" type="text" class="input input-sm" placeholder="your-username/zyren-memory-vault" />
+                </div>
+                <div>
+                  <label class="field-label" for="cfg-github-branch">BRANCH</label>
+                  <input id="cfg-github-branch" type="text" class="input input-sm" value="main" />
+                </div>
+                <div>
+                  <label class="field-label" for="key-github">FINE-GRAINED PAT</label>
+                  <input id="key-github" type="password" class="input input-sm" placeholder="github_pat_..." autocomplete="off" />
+                </div>
+              </div>
+              <div class="inline-row mt-6">
+                <button id="btn-test-github" type="button" class="btn btn-ghost btn-xs">Test &amp; Verify Connection</button>
+                <span id="github-test-status" class="mono-muted"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- SANDBOXED HTML/SVG ARTIFACT PREVIEW MODAL -->
+  <div id="artifact-modal" class="artifact-modal hidden" role="dialog" aria-modal="true" aria-label="Interactive Artifact Preview">
+    <div class="artifact-dialog frame-card">
+      <div class="artifact-head">
+        <span id="artifact-title" class="mono-label">INTERACTIVE PREVIEW (SANDBOXED)</span>
+        <button id="btn-close-artifact" type="button" class="icon-btn icon-btn-sm" aria-label="Close preview">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <iframe id="artifact-iframe" class="artifact-iframe" sandbox="allow-scripts" title="Artifact preview"></iframe>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="/attachments.js" defer></script>
+  <script src="/live_audio.js" defer></script>
+  <script src="/app.js" defer></script>
+</body>
+</html>

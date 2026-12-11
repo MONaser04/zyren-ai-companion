@@ -1,0 +1,31 @@
+# Copy to `.dev.vars` for local `wrangler dev` and `tools/mcp_stdio_bridge.mjs` (NEVER commit `.dev.vars`!)
+# For production, upload secrets via: npx wrangler secret put <KEY> (or save them encrypted in the PWA Settings UI!)
+
+# Required: Long random secret (>= 32 chars) protecting /api/* (PWA) and /mcp (IDE / Agent MCP)
+COMPANION_BEARER_TOKEN=replace-with-a-long-random-secret-token-at-least-32-chars
+
+# Optional: Your deployed Cloudflare Worker `/mcp` URL (used by `tools/mcp_stdio_bridge.mjs`)
+ZYREN_MCP_URL=https://your-worker.your-subdomain.workers.dev/mcp
+
+# Optional Provider 1: Google Gemini API (powers Gemini 4 Hydrogen/Neon/Carbon, Gemma 4, Google Search, URL Context, gemini-4-live, gemini-transcribe-live-1)
+GEMINI_API_KEY=
+
+# Optional Provider 2: NVIDIA NIM Free Developer API (~40 RPM, no card: https://build.nvidia.com)
+NVIDIA_API_KEY=
+
+# Optional Provider 3: Groq Free API (ENABLE Zero Data Retention in Groq Console -> Data Controls!)
+GROQ_API_KEY=
+
+# Optional Provider 4: Anthropic Claude Native API (/v1/messages)
+ANTHROPIC_API_KEY=
+
+# Optional Web Search Enhancement: Tavily Free Tier (1,000 free searches/mo, no card: https://tavily.com)
+TAVILY_API_KEY=
+
+# Optional Custom Provider API Key (OpenRouter, DeepSeek, Cohere, Mistral, xAI, Ollama, etc.)
+CUSTOM_PROVIDER_API_KEY=
+
+# Optional 3-2-1 Sovereign Vault: Fine-grained GitHub PAT scoped ONLY to Contents: Read & Write on your PRIVATE memory vault repo
+GITHUB_TOKEN=
+GITHUB_REPO=your-username/zyren-memory-vault
+GITHUB_BRANCH=main

@@ -1,0 +1,17 @@
+{
+  "name": "ŽYREN Companion",
+  "short_name": "ŽYREN",
+  "description": "Private lifelong personal AI companion & sovereign memory brain.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070B14",
+  "theme_color": "#070B14",
+  "icons": [
+    {
+      "src": "/brand/zyren-icon-2d.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

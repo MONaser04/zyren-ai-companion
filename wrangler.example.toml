@@ -1,0 +1,46 @@
+name = "zyren-companion"
+main = "src/index.ts"
+compatibility_date = "2026-12-08"
+
+# Cloudflare Workers Static Assets: 0ms Worker CPU & unlimited free static requests.
+# Only /api/* and /mcp invoke the Worker script; all PWA static assets bypass Worker CPU billing.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/mcp"]
+
+# 1 Free Cloudflare D1 SQLite Database (500 MB, 5M reads/day, 100k writes/day, ZERO credit card)
+# Copy this file to `wrangler.toml` (gitignored) and paste the UUID from:
+#   npx wrangler d1 create zyren_memory_db
+[[d1_databases]]
+binding = "DB"
+database_name = "zyren_memory_db"
+database_id = "YOUR_CLOUDFLARE_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+# Cloudflare Workers AI Free Allocation (10,000 Neurons/day, ZDR, ZERO credit card)
+# Powers @cf/baai/bge-m3 (~9.3M tokens/day free) + emergency zero-key chat & whisper fallback
+[ai]
+binding = "AI"
+
+# 1 Free Cron Trigger (5 allowed per account, 10ms CPU):
+# Runs every 2 hours: skips in <1ms if 0 new rows; otherwise commits immutable delta JSONL to GitHub
+# and runs lightweight consolidation ("Dreaming") within the D1 60% daily write safety cap.
+[triggers]
+crons = ["0 */2 * * *"]
+
+[vars]
+ENABLE_SEMANTIC = "true"
+ENABLE_RERANK = "false"
+ENABLE_CONSOLIDATION = "true"
+ENABLE_GITHUB_SYNC = "true"
+ENABLE_PWA = "true"
+ENABLE_MCP = "true"
+DEFAULT_CHAT_PROVIDER = "nvidia_nim"
+DEFAULT_EMBED_ENGINE = "cloudflare_bge_m3"
+D1_DAILY_WRITE_CAP = "60000"
+GITHUB_REPO = ""
+GITHUB_BRANCH = "main"
+CUSTOM_PROVIDER_NAME = ""
+CUSTOM_PROVIDER_BASE_URL = ""
+CUSTOM_PROVIDER_MODEL = ""

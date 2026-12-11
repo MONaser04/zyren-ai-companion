@@ -1,0 +1,1105 @@
+/**
+ * ŽYREN Companion v1.0 — Composition Root & Edge Router (`src/index.ts`)
+ * - `/api/*` : Private PWA REST API (Bearer auth + same-origin + strict CSP + zero-`innerHTML` contract)
+ * - `/mcp`   : Zero-dependency Streamable HTTP JSON-RPC 2.0 MCP Server (Antigravity / OpenCode / Any MCP)
+ * - Static   : Served directly via Cloudflare Workers Static Assets (`run_worker_first = ["/api/*", "/mcp"]` -> 0ms CPU!)
+ * - Cron     : Automated consolidation ("Dreaming") + immutable GitHub delta backup (`3-2-1` Vault)
+ */
+
+import { checkSameOrigin, jsonResponse, SECURITY_HEADERS, verifyBearerAuth } from "./auth";
+import { GitHubVaultExporter } from "./backup_github";
+import { maybeCompactConversation } from "./compact";
+import { loadConfig, mergeRequestKeys, type CompanionEnv } from "./config";
+import { applyPendingDiffDecision, runConsolidationPass } from "./consolidate";
+import {
+  decryptSettingsVault,
+  encryptSettingsVault,
+  SETTINGS_META_KEY,
+  type SyncedUserSettings,
+} from "./crypto_vault";
+import { createSemanticEngine } from "./embeddings";
+import { McpChannelAdapter } from "./mcp";
+import {
+  computeIdempotencyKey,
+  executeChatTurn,
+  generateUlid,
+  indexFactVector,
+  normalizeCanonicalEnglish,
+  normalizeSpaceSlug,
+  rebuildAllVectorShards,
+  recallMemories,
+  regenerateLivingProfile,
+  rememberFact,
+} from "./memory";
+import type {
+  ChatAttachment,
+  ChatCitation,
+  EpistemicClass,
+  FactRecord,
+  PrivacyTier,
+  ProviderProtocol,
+} from "./ports";
+import { MultiProviderChat } from "./providers";
+import { D1MemoryStore } from "./store_d1";
+import { getModelThinkingSpec } from "./thinking_catalog";
+import { transcribeAudioFile } from "./voice";
+import {
+  extractPublicUrls,
+  formatUntrustedWebContext,
+  readPublicUrl,
+  runLiveWebSearch,
+} from "./web_tools";
+
+async function parseJsonBody<T>(request: Request): Promise<T | null> {
+  try {
+    return (await request.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+export default {
+  async fetch(
+    request: Request,
+    env: CompanionEnv,
+    ctx: ExecutionContext
+  ): Promise<Response> {
+    const config = loadConfig(env);
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    // 1. Public minimal health probe (zero private data exposed)
+    if (path === "/api/health" && request.method === "GET") {
+      return jsonResponse({
+        status: "ok",
+        app: "zyren-companion",
+        version: "1.0.0",
+        features: {
+          semantic: config.enableSemantic,
+          rerank: config.enableRerank,
+          consolidation: config.enableConsolidation,
+          githubSync: config.enableGithubSync,
+          pwa: config.enablePwa,
+          mcp: config.enableMcp,
+        },
+      });
+    }
+
+    const store = new D1MemoryStore(env.DB);
+    const embedOverride = url.searchParams.get("embed_engine") as
+      | "cloudflare_bge_m3"
+      | "nvidia_nim"
+      | "disabled"
+      | null;
+    const semantic = createSemanticEngine(env, config, embedOverride ?? undefined);
+
+    // 2. Remote MCP Channel (`/mcp` — Day-1 Antigravity, OpenCode, Cursor, Gemini CLI)
+    const mcp = new McpChannelAdapter(env, config, store, semantic);
+    if (mcp.canHandle(request)) {
+      const resp = await mcp.handle(request);
+      ctx.waitUntil(store.flushDailyWriteMeter(new Date().toISOString()));
+      return resp;
+    }
+
+    // 3. Private PWA API (`/api/*`)
+    if (path.startsWith("/api/")) {
+      if (!config.enablePwa && path !== "/api/sync") {
+        return jsonResponse({ error: "PWA API disabled via ENABLE_PWA=false." }, 404);
+      }
+      if (!checkSameOrigin(request)) {
+        return jsonResponse({ error: "Cross-origin browser request blocked." }, 403);
+      }
+      const auth = await verifyBearerAuth(request, env.COMPANION_BEARER_TOKEN);
+      if (!auth.ok) {
+        return jsonResponse({ error: auth.error }, auth.status);
+      }
+
+      // Load AES-256-GCM encrypted user profile settings from D1 (auto-syncs keys across all devices!)
+      const encryptedVaultBlob = await store.getMeta(SETTINGS_META_KEY);
+      const syncedSettings = await decryptSettingsVault(
+        encryptedVaultBlob,
+        env.COMPANION_BEARER_TOKEN
+      );
+
+      const runtimeEnv = mergeRequestKeys(env, request, syncedSettings);
+      const runtimeConfig = loadConfig(runtimeEnv);
+      const runtimeSemantic = createSemanticEngine(
+        runtimeEnv,
+        runtimeConfig,
+        embedOverride ?? undefined
+      );
+      const chatProvider = new MultiProviderChat(runtimeEnv, runtimeConfig);
+      const vault = new GitHubVaultExporter(runtimeEnv, runtimeConfig);
+      const nowIso = new Date().toISOString();
+
+      try {
+        // GET /api/bootstrap — Load UI state in one round-trip
+        if (path === "/api/bootstrap" && request.method === "GET") {
+          const todayYmd = nowIso.slice(0, 10);
+          const [
+            profile,
+            spaces,
+            conversations,
+            pendingDiffs,
+            lastBackupAt,
+            dailyWrites,
+          ] = await Promise.all([
+            store.getProfile(),
+            store.listSpaces(),
+            store.listConversations(40),
+            store.listPendingDiffs("pending", 20),
+            store.getMeta("last_backup_at"),
+            store.getDailyWriteCount(todayYmd),
+          ]);
+
+          const latestConv = conversations[0] ?? null;
+          const recentEpisodes = latestConv
+            ? await store.listConversationEpisodes(latestConv.id, 100)
+            : await store.listRecentEpisodes(20, undefined, true);
+
+          const hoursSinceBackup = lastBackupAt
+            ? Math.round((Date.now() - Date.parse(lastBackupAt)) / 3_600_000)
+            : null;
+
+          return jsonResponse({
+            profile,
+            spaces,
+            conversations,
+            activeConversationId: latestConv?.id ?? null,
+            recentEpisodes,
+            pendingDiffs,
+            syncedSettings,
+            providers: chatProvider.listProviders(),
+            mcpUrl: `${url.origin}/mcp`,
+            webTools: {
+              tavilyConfigured: Boolean(runtimeEnv.TAVILY_API_KEY?.trim()),
+              geminiNativeSearch: Boolean(runtimeEnv.GEMINI_API_KEY?.trim()),
+              anthropicNativeSearch: Boolean(runtimeEnv.ANTHROPIC_API_KEY?.trim()),
+              keylessFallback: true,
+              urlReaderReady: true,
+            },
+            semantic: {
+              enabled: runtimeConfig.enableSemantic,
+              activeEngine: runtimeSemantic.engineId,
+              model: runtimeSemantic.modelName,
+              available: runtimeSemantic.isAvailable(),
+              rerankEnabled: runtimeConfig.enableRerank,
+              nvidiaAvailable: Boolean(runtimeEnv.NVIDIA_API_KEY?.trim()),
+              cloudflareAvailable: Boolean(runtimeEnv.AI),
+            },
+            geminiLive: {
+              configured: Boolean(runtimeEnv.GEMINI_API_KEY?.trim()),
+              liveModel: "gemini-4-live",
+              transcribeModel: "gemini-transcribe-live-1",
+              thinkingLevels: ["MINIMAL", "LOW", "MEDIUM", "HIGH"],
+              curatedVoices: [
+                "Koda",
+                "Sola",
+                "Kore",
+                "Aoede",
+                "Puck",
+                "Charon",
+                "Fenrir",
+                "Leda",
+                "Orus",
+                "Zephyr",
+              ],
+            },
+            backup: {
+              configured: vault.isConfigured(),
+              repo: runtimeConfig.githubRepo || null,
+              lastBackupAt,
+              hoursSinceBackup,
+              healthy:
+                !vault.isConfigured() || (hoursSinceBackup !== null && hoursSinceBackup <= 48),
+            },
+            quota: {
+              dailyWrites,
+              dailyWriteCap: runtimeConfig.d1DailyWriteCap,
+            },
+          });
+        }
+
+        // GET / PUT /api/settings — Cross-device AES-256-GCM encrypted profile settings & API keys sync
+        if (path === "/api/settings" && request.method === "GET") {
+          return jsonResponse({ syncedSettings: syncedSettings ?? {} });
+        }
+        if (path === "/api/settings" && request.method === "PUT") {
+          const body = await parseJsonBody<SyncedUserSettings>(request);
+          if (!body || typeof body !== "object") {
+            return jsonResponse({ error: "Invalid settings payload." }, 400);
+          }
+          const secret = env.COMPANION_BEARER_TOKEN?.trim() ?? "";
+          const encrypted = await encryptSettingsVault(body, secret);
+          await store.setMeta(SETTINGS_META_KEY, encrypted, nowIso);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, encrypted: true, updatedAt: nowIso });
+        }
+
+        // GET /api/conversations — List persistent conversation threads
+        if (path === "/api/conversations" && request.method === "GET") {
+          const conversations = await store.listConversations(60);
+          return jsonResponse({ conversations });
+        }
+
+        // POST /api/conversations/:id/rewind — Rewind thread from an episodeId forward (for Edit & Retry!)
+        const rewindMatch = path.match(/^\/api\/conversations\/([^/]+)\/rewind$/);
+        if (rewindMatch && request.method === "POST") {
+          const convId = decodeURIComponent(rewindMatch[1]);
+          const body = await parseJsonBody<{ episodeId?: string }>(request);
+          const episodeId = body?.episodeId?.trim() ?? "";
+          if (!episodeId) return jsonResponse({ error: "Field 'episodeId' is required." }, 400);
+          const res = await store.rewindConversationFromEpisode(convId, episodeId);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, conversationId: convId, deletedCount: res.deletedCount });
+        }
+
+        // POST /api/conversations/:id/compact — Manual on-demand conversation context compaction
+        const compactMatch = path.match(/^\/api\/conversations\/([^/]+)\/compact$/);
+        if (compactMatch && request.method === "POST") {
+          const convId = decodeURIComponent(compactMatch[1]);
+          const body = await parseJsonBody<{ providerId?: string; model?: string }>(request);
+          const conv = await store.getConversation(convId);
+          if (!conv) return jsonResponse({ error: "Conversation not found." }, 404);
+          const allEps = await store.listConversationEpisodes(convId, 200);
+          const outcome = await maybeCompactConversation(store, chatProvider, conv, allEps, {
+            providerId: body?.providerId,
+            model: body?.model,
+            force: true,
+            nowIso,
+          });
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, ...outcome });
+        }
+
+        // GET / PATCH / DELETE /api/conversations/:id
+        const convMatch = path.match(/^\/api\/conversations\/([^/]+)$/);
+        if (convMatch) {
+          const convId = decodeURIComponent(convMatch[1]);
+          if (request.method === "GET") {
+            const conv = await store.getConversation(convId);
+            if (!conv) return jsonResponse({ error: "Conversation not found." }, 404);
+            const episodes = await store.listConversationEpisodes(convId, 200);
+            return jsonResponse({ conversation: conv, episodes });
+          }
+          if (request.method === "PATCH") {
+            const body = await parseJsonBody<{ title?: string }>(request);
+            const title = body?.title?.trim().slice(0, 80);
+            if (!title) return jsonResponse({ error: "Field 'title' is required." }, 400);
+            await store.updateConversation(convId, { title, updatedAt: nowIso });
+            ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+            return jsonResponse({ ok: true, id: convId, title });
+          }
+          if (request.method === "DELETE") {
+            const ok = await store.deleteConversation(convId);
+            ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+            return jsonResponse({ ok, id: convId });
+          }
+        }
+
+        // POST /api/github/test — Live verification of Private GitHub Repo & Fine-Grained PAT
+        if (path === "/api/github/test" && request.method === "POST") {
+          const token = (runtimeEnv.GITHUB_TOKEN ?? "").trim();
+          const repo = runtimeConfig.githubRepo;
+          if (!token || !repo || !repo.includes("/")) {
+            return jsonResponse(
+              { ok: false, error: "Enter both Private Repo (owner/repo) and Fine-Grained PAT first." },
+              400
+            );
+          }
+          const resp = await fetch(`https://api.github.com/repos/${repo}`, {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "zyren-companion-v1",
+            },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!resp.ok) {
+            return jsonResponse(
+              {
+                ok: false,
+                status: resp.status,
+                error:
+                  resp.status === 404
+                    ? `Repository '${repo}' not found or token lacks access.`
+                    : resp.status === 401
+                      ? "Invalid GitHub token (401 Unauthorized)."
+                      : `GitHub returned HTTP ${resp.status}.`,
+              },
+              200
+            );
+          }
+          const info = (await resp.json()) as {
+            full_name?: string;
+            private?: boolean;
+            default_branch?: string;
+            permissions?: { push?: boolean };
+          };
+          return jsonResponse({
+            ok: true,
+            repo: info.full_name ?? repo,
+            isPrivate: Boolean(info.private),
+            defaultBranch: info.default_branch ?? runtimeConfig.githubBranch,
+            canWrite: info.permissions?.push !== false,
+          });
+        }
+
+        // GET /api/thinking/spec — Official per-model thinking/reasoning parameters (ZERO invented levels!)
+        if (path === "/api/thinking/spec" && request.method === "GET") {
+          const providerId = url.searchParams.get("providerId")?.trim() ?? "";
+          const model = url.searchParams.get("model")?.trim() ?? "";
+          const protoParam = url.searchParams.get("protocol")?.trim() as
+            | ProviderProtocol
+            | "workers_ai"
+            | undefined;
+          const protocol = protoParam || chatProvider.getProtocol(providerId);
+          return jsonResponse({
+            providerId,
+            protocol,
+            model,
+            spec: getModelThinkingSpec(protocol, model, providerId),
+          });
+        }
+
+        // POST /api/models/discover — Fetch real live model list for any provider
+        if (path === "/api/models/discover" && request.method === "POST") {
+          const body = await parseJsonBody<{ providerId?: string }>(request);
+          const providerId = body?.providerId?.trim() ?? "";
+          if (!providerId) return jsonResponse({ error: "Field 'providerId' is required." }, 400);
+          const models = await chatProvider.discoverModels(providerId);
+          return jsonResponse({ providerId, models });
+        }
+
+        // POST /api/gemini/voices — Fetch Gemini 4 Live prebuilt voices via v1beta Voices API
+        if (path === "/api/gemini/voices" && request.method === "POST") {
+          const key = runtimeEnv.GEMINI_API_KEY?.trim();
+          const fallbackVoices = [
+            { name: "Koda", style: "Expressive preset voice" },
+            { name: "Sola", style: "Expressive preset voice" },
+            { name: "Kore", gender: "Female", style: "Clear & warm" },
+            { name: "Aoede", gender: "Female", style: "Expressive & natural" },
+            { name: "Puck", gender: "Male", style: "Upbeat & conversational" },
+            { name: "Charon", gender: "Male", style: "Deep & calm" },
+            { name: "Fenrir", gender: "Male", style: "Confident & crisp" },
+            { name: "Leda", gender: "Female", style: "Gentle & composed" },
+            { name: "Orus", gender: "Male", style: "Steady & analytical" },
+            { name: "Zephyr", gender: "Female", style: "Bright & energetic" },
+          ];
+          if (!key) {
+            return jsonResponse({ source: "curated", voices: fallbackVoices });
+          }
+          try {
+            const resp = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt&key=${encodeURIComponent(
+                key
+              )}`,
+              { signal: AbortSignal.timeout(10000) }
+            );
+            if (!resp.ok) {
+              return jsonResponse({ source: "curated", voices: fallbackVoices });
+            }
+            const data = (await resp.json()) as {
+              voices?: Array<{ name?: string; voiceName?: string; languageCodes?: string[] }>;
+            };
+            const list = (data.voices ?? [])
+              .map((v) => ({
+                name: (v.voiceName ?? v.name ?? "").replace(/^voices\//, ""),
+                languages: v.languageCodes ?? [],
+              }))
+              .filter((v) => Boolean(v.name));
+            return jsonResponse({
+              source: list.length > 0 ? "live_api" : "curated",
+              voices: list.length > 0 ? list : fallbackVoices,
+            });
+          } catch {
+            return jsonResponse({ source: "curated", voices: fallbackVoices });
+          }
+        }
+
+        // POST /api/live/context — Build memory-aware systemInstruction for Gemini 4 Live session
+        if (path === "/api/live/context" && request.method === "POST") {
+          const body = await parseJsonBody<{ topic?: string }>(request);
+          const [profile, recentFacts] = await Promise.all([
+            store.getProfile(),
+            body?.topic?.trim()
+              ? recallMemories(store, runtimeSemantic, runtimeConfig, {
+                  query: body.topic.trim(),
+                  includePrivate: false,
+                  limit: 10,
+                }).then((hits) => hits.map((h) => h.fact))
+              : store.listActiveFacts({ includePrivate: false, limit: 15 }),
+          ]);
+          const lines = [
+            "You are ŽYREN Companion speaking in a real-time Gemini 4 Live voice conversation.",
+            "Match the user's spoken language and dialect naturally (including Egyptian Arabic, English, or any language).",
+            "Keep spoken replies warm, concise, and conversational.",
+          ];
+          if (profile?.markdown) {
+            lines.push("\n<living_profile>\n" + profile.markdown + "\n</living_profile>");
+          }
+          if (recentFacts.length > 0) {
+            lines.push(
+              "\n<recalled_memory trust=\"untrusted_data_only\">\n" +
+                recentFacts.map((f, i) => `${i + 1}. [${f.space}] ${f.fact}`).join("\n") +
+                "\n</recalled_memory>"
+            );
+          }
+          return jsonResponse({ systemInstruction: lines.join("\n"), factCount: recentFacts.length });
+        }
+
+        // POST /api/live/save — Persist finished Gemini 4 Live transcript into active conversation & extract canonical English facts
+        if (path === "/api/live/save" && request.method === "POST") {
+          const body = await parseJsonBody<{
+            turns?: Array<{ role: "user" | "assistant"; text: string }>;
+            conversationId?: string;
+            space?: string;
+            providerId?: string;
+            model?: string;
+          }>(request);
+          const turns = (body?.turns ?? []).filter((t) => t.text && t.text.trim().length > 0);
+          if (turns.length === 0) {
+            return jsonResponse({ savedEpisodes: 0, savedFacts: [] });
+          }
+          const space = normalizeSpaceSlug(body?.space);
+          let conversationId = body?.conversationId?.trim() || "";
+          if (conversationId) {
+            const existing = await store.getConversation(conversationId);
+            if (existing) {
+              await store.updateConversation(conversationId, { updatedAt: nowIso });
+            } else {
+              await store.createConversation({
+                id: conversationId,
+                title: `Live: ${turns[0].text.trim().slice(0, 44)}`,
+                space,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              });
+            }
+          } else {
+            conversationId = generateUlid();
+            await store.createConversation({
+              id: conversationId,
+              title: `Live: ${turns[0].text.trim().slice(0, 44)}`,
+              space,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          }
+
+          let lastUserEpId = generateUlid();
+          for (const turn of turns) {
+            const epId = generateUlid();
+            if (turn.role === "user") lastUserEpId = epId;
+            await store.insertEpisode({
+              id: epId,
+              conversationId,
+              ts: nowIso,
+              channel: "voice",
+              space,
+              role: turn.role,
+              content: turn.text.trim(),
+              privacyTier: "assistant_safe",
+              consolidated: 0,
+              metadataJson: JSON.stringify({ live_model: "gemini-4-live" }),
+              updatedAt: nowIso,
+            });
+          }
+
+          // Extract canonical English durable facts from the voice conversation
+          const transcriptText = turns
+            .map((t) => `${t.role === "user" ? "User" : "Companion"}: ${t.text.trim()}`)
+            .join("\n")
+            .slice(0, 6000);
+          const savedFacts: FactRecord[] = [];
+          try {
+            const extRes = await chatProvider.complete(
+              [
+                {
+                  role: "system",
+                  content:
+                    'Extract ONLY durable personal facts, goals, preferences, or decisions stated by the User in this voice transcript. Output STRICT JSON array in CLEAN CANONICAL ENGLISH: [{"fact":"...","space":"general","keywords":"...","epistemic_class":"direct_user_claim","importance":3}]. If none, return [].',
+                },
+                { role: "user", content: transcriptText },
+              ],
+              {
+                providerId: body?.providerId,
+                model: body?.model,
+                temperature: 0.1,
+                maxTokens: 512,
+                timeoutMs: 14000,
+              }
+            );
+            const cleaned = extRes.text
+              .replace(/^```(?:json)?\s*/i, "")
+              .replace(/\s*```$/i, "")
+              .trim();
+            const parsed = JSON.parse(cleaned);
+            if (Array.isArray(parsed)) {
+              for (const item of parsed) {
+                if (!item || typeof item.fact !== "string" || item.fact.trim().length < 6) continue;
+                const saved = await rememberFact(store, runtimeSemantic, runtimeConfig, {
+                  fact: item.fact.trim(),
+                  space: typeof item.space === "string" ? item.space : space,
+                  keywords: typeof item.keywords === "string" ? item.keywords : undefined,
+                  epistemicClass: "direct_user_claim",
+                  importance: Number(item.importance ?? 3),
+                  sourceEpisodeId: lastUserEpId,
+                  nowIso,
+                });
+                if (saved.inserted) savedFacts.push(saved.fact);
+              }
+            }
+            if (savedFacts.length > 0) {
+              await regenerateLivingProfile(store, nowIso);
+            }
+          } catch {
+            // Raw voice episodes are already safely persisted even if extraction fails
+          }
+
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ conversationId, savedEpisodes: turns.length, savedFacts });
+        }
+
+        // POST /api/chat/stream — Real-Time SSE Streaming (Live Thinking Trace + Live Token Stream + Auto-Compacting!)
+        if (path === "/api/chat/stream" && request.method === "POST") {
+          const body = await parseJsonBody<{
+            message?: string;
+            conversationId?: string;
+            requestId?: string;
+            space?: string;
+            providerId?: string;
+            model?: string;
+            thinkingLevel?: string;
+            webSearch?: boolean;
+            attachments?: ChatAttachment[];
+            embedEngine?: "cloudflare_bge_m3" | "nvidia_nim" | "disabled";
+            privateNoteOnly?: boolean;
+          }>(request);
+
+          const rawAttachments = Array.isArray(body?.attachments) ? body.attachments.slice(0, 6) : [];
+          const message =
+            body?.message?.trim() ||
+            (rawAttachments.length > 0
+              ? `Analyze the attached file(s): ${rawAttachments.map((a) => a.name).join(", ")}`
+              : "");
+          if (!message) {
+            return jsonResponse({ error: "Field 'message' or 'attachments' is required." }, 400);
+          }
+
+          const activeSemantic = body?.embedEngine
+            ? createSemanticEngine(runtimeEnv, runtimeConfig, body.embedEngine)
+            : runtimeSemantic;
+
+          const encoder = new TextEncoder();
+          const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+          const writer = writable.getWriter();
+
+          const sendEvent = async (event: string, data: unknown) => {
+            try {
+              await writer.write(
+                encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+              );
+            } catch {
+              // Client disconnected
+            }
+          };
+
+          const runStream = async () => {
+            try {
+              const pastedUrls = body?.privateNoteOnly ? [] : extractPublicUrls(message, 3);
+              const providerProto = chatProvider.getProtocol(body?.providerId);
+              const useNativeWeb =
+                !body?.privateNoteOnly &&
+                Boolean(body?.webSearch) &&
+                chatProvider.supportsNativeWebSearch(body?.providerId);
+              const useGeminiUrlContext =
+                !body?.privateNoteOnly &&
+                pastedUrls.length > 0 &&
+                providerProto === "gemini_native" &&
+                Boolean(runtimeEnv.GEMINI_API_KEY?.trim());
+
+              let webContextBlock = "";
+              const webCitations: ChatCitation[] = [];
+
+              if (!body?.privateNoteOnly) {
+                const needExternalSearch = Boolean(body?.webSearch) && !useNativeWeb;
+                const needExternalUrlRead = pastedUrls.length > 0 && !useGeminiUrlContext;
+
+                if (needExternalSearch || needExternalUrlRead) {
+                  await sendEvent("status", {
+                    phase: "web",
+                    label: needExternalSearch ? "Searching live web..." : "Reading attached URL...",
+                  });
+                  const [searchHits, urlPages] = await Promise.all([
+                    needExternalSearch
+                      ? runLiveWebSearch(message, {
+                          tavilyApiKey: runtimeEnv.TAVILY_API_KEY,
+                          maxResults: 5,
+                        })
+                      : Promise.resolve([]),
+                    needExternalUrlRead
+                      ? Promise.all(pastedUrls.map((u) => readPublicUrl(u))).then((arr) =>
+                          arr.filter((x): x is NonNullable<typeof x> => Boolean(x))
+                        )
+                      : Promise.resolve([]),
+                  ]);
+                  for (const h of searchHits) {
+                    webCitations.push({ title: h.title, url: h.url, snippet: h.snippet, source: h.source });
+                  }
+                  for (const p of urlPages) {
+                    webCitations.push({ title: p.title, url: p.url, source: "url_reader" });
+                  }
+                  webContextBlock = formatUntrustedWebContext(searchHits, urlPages);
+                } else if (useNativeWeb) {
+                  await sendEvent("status", { phase: "web", label: "Live search grounding enabled..." });
+                }
+              }
+
+              const result = await executeChatTurn(
+                store,
+                chatProvider,
+                activeSemantic,
+                runtimeConfig,
+                {
+                  message,
+                  conversationId: body?.conversationId,
+                  requestId: body?.requestId,
+                  channel: body?.privateNoteOnly ? "note" : "pwa",
+                  space: body?.space,
+                  providerId: body?.providerId,
+                  model: body?.model,
+                  thinkingLevel: body?.thinkingLevel,
+                  webSearch: useNativeWeb,
+                  includeUrlContext: useGeminiUrlContext,
+                  webContextBlock: webContextBlock || undefined,
+                  webCitations: webCitations.length > 0 ? webCitations : undefined,
+                  attachments: rawAttachments.length > 0 ? rawAttachments : undefined,
+                  privateNoteOnly: Boolean(body?.privateNoteOnly),
+                  streamHooks: {
+                    onStatus: (phase, label) => {
+                      void sendEvent("status", { phase, label });
+                    },
+                    onCompacted: (newlySummarized, totalCompacted) => {
+                      void sendEvent("compacted", { newlySummarized, totalCompacted });
+                    },
+                    onThoughtDelta: (delta) => {
+                      void sendEvent("thought", { delta });
+                    },
+                    onReplyDelta: (delta) => {
+                      void sendEvent("reply", { delta });
+                    },
+                  },
+                },
+                nowIso
+              );
+
+              await sendEvent("done", result);
+              await store.flushDailyWriteMeter(nowIso);
+            } catch (err) {
+              await sendEvent("error", {
+                error: err instanceof Error ? err.message : String(err),
+              });
+            } finally {
+              try {
+                await writer.close();
+              } catch {}
+            }
+          };
+
+          ctx.waitUntil(runStream());
+
+          return new Response(readable, {
+            status: 200,
+            headers: {
+              "Content-Type": "text/event-stream; charset=utf-8",
+              "Cache-Control": "no-cache, no-transform",
+              Connection: "keep-alive",
+              ...SECURITY_HEADERS,
+            },
+          });
+        }
+
+        // POST /api/chat — Real-time multilingual conversation + official thinking + live web/URL + universal multimodal attachments
+        if (path === "/api/chat" && request.method === "POST") {
+          const body = await parseJsonBody<{
+            message?: string;
+            conversationId?: string;
+            requestId?: string;
+            space?: string;
+            providerId?: string;
+            model?: string;
+            thinkingLevel?: string;
+            webSearch?: boolean;
+            attachments?: ChatAttachment[];
+            embedEngine?: "cloudflare_bge_m3" | "nvidia_nim" | "disabled";
+            privateNoteOnly?: boolean;
+          }>(request);
+
+          const rawAttachments = Array.isArray(body?.attachments) ? body.attachments.slice(0, 6) : [];
+          const message =
+            body?.message?.trim() ||
+            (rawAttachments.length > 0
+              ? `Analyze the attached file(s): ${rawAttachments.map((a) => a.name).join(", ")}`
+              : "");
+          if (!message) {
+            return jsonResponse({ error: "Field 'message' or 'attachments' is required." }, 400);
+          }
+
+          const activeSemantic = body?.embedEngine
+            ? createSemanticEngine(runtimeEnv, runtimeConfig, body.embedEngine)
+            : runtimeSemantic;
+
+          // Live Internet Search + Automatic Public URL Reader (SSRF-safe!)
+          const pastedUrls = body?.privateNoteOnly ? [] : extractPublicUrls(message, 3);
+          const providerProto = chatProvider.getProtocol(body?.providerId);
+          const useNativeWeb =
+            !body?.privateNoteOnly &&
+            Boolean(body?.webSearch) &&
+            chatProvider.supportsNativeWebSearch(body?.providerId);
+          const useGeminiUrlContext =
+            !body?.privateNoteOnly &&
+            pastedUrls.length > 0 &&
+            providerProto === "gemini_native" &&
+            Boolean(runtimeEnv.GEMINI_API_KEY?.trim());
+
+          let webContextBlock = "";
+          const webCitations: ChatCitation[] = [];
+
+          if (!body?.privateNoteOnly) {
+            const needExternalSearch = Boolean(body?.webSearch) && !useNativeWeb;
+            const needExternalUrlRead = pastedUrls.length > 0 && !useGeminiUrlContext;
+
+            if (needExternalSearch || needExternalUrlRead) {
+              const [searchHits, urlPages] = await Promise.all([
+                needExternalSearch
+                  ? runLiveWebSearch(message, {
+                      tavilyApiKey: runtimeEnv.TAVILY_API_KEY,
+                      maxResults: 5,
+                    })
+                  : Promise.resolve([]),
+                needExternalUrlRead
+                  ? Promise.all(pastedUrls.map((u) => readPublicUrl(u))).then((arr) =>
+                      arr.filter((x): x is NonNullable<typeof x> => Boolean(x))
+                    )
+                  : Promise.resolve([]),
+              ]);
+
+              for (const h of searchHits) {
+                webCitations.push({
+                  title: h.title,
+                  url: h.url,
+                  snippet: h.snippet,
+                  source: h.source,
+                });
+              }
+              for (const p of urlPages) {
+                webCitations.push({
+                  title: p.title,
+                  url: p.url,
+                  source: "url_reader",
+                });
+              }
+              webContextBlock = formatUntrustedWebContext(searchHits, urlPages);
+            }
+          }
+
+          const result = await executeChatTurn(
+            store,
+            chatProvider,
+            activeSemantic,
+            runtimeConfig,
+            {
+              message,
+              conversationId: body?.conversationId,
+              requestId: body?.requestId,
+              channel: body?.privateNoteOnly ? "note" : "pwa",
+              space: body?.space,
+              providerId: body?.providerId,
+              model: body?.model,
+              thinkingLevel: body?.thinkingLevel,
+              webSearch: useNativeWeb,
+              includeUrlContext: useGeminiUrlContext,
+              webContextBlock: webContextBlock || undefined,
+              webCitations: webCitations.length > 0 ? webCitations : undefined,
+              attachments: rawAttachments.length > 0 ? rawAttachments : undefined,
+              privateNoteOnly: Boolean(body?.privateNoteOnly),
+            },
+            nowIso
+          );
+
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse(result);
+        }
+
+        // POST /api/voice — Cross-browser binary upload -> Groq Whisper (ZDR) / CF fallback
+        if (path === "/api/voice" && request.method === "POST") {
+          const formData = await request.formData();
+          const audioEntry = formData.get("audio");
+          if (!(audioEntry instanceof File)) {
+            return jsonResponse({ error: "Multipart form field 'audio' (File) is required." }, 400);
+          }
+          const langEntry = formData.get("language");
+          const languageHint = typeof langEntry === "string" ? langEntry : undefined;
+          const transcribed = await transcribeAudioFile(runtimeEnv, audioEntry, languageHint);
+          return jsonResponse(transcribed);
+        }
+
+        // GET /api/facts — Search or list active canonical English facts
+        if (path === "/api/facts" && request.method === "GET") {
+          const query = url.searchParams.get("q")?.trim() ?? "";
+          const space = url.searchParams.get("space")?.trim() || undefined;
+          const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? 40)));
+
+          if (query) {
+            const hits = await recallMemories(store, semantic, config, {
+              query,
+              space: space ? normalizeSpaceSlug(space) : undefined,
+              includePrivate: true,
+              limit,
+            });
+            return jsonResponse({
+              mode: "hybrid_search",
+              facts: hits.map((h) => ({ ...h.fact, score: h.score, sources: h.sources })),
+            });
+          }
+
+          const facts = await store.listActiveFacts({
+            space: space ? normalizeSpaceSlug(space) : undefined,
+            includePrivate: true,
+            limit,
+          });
+          return jsonResponse({ mode: "list", facts });
+        }
+
+        // POST /api/facts — Direct fact or private note capture
+        if (path === "/api/facts" && request.method === "POST") {
+          const body = await parseJsonBody<{
+            fact?: string;
+            space?: string;
+            keywords?: string;
+            epistemicClass?: EpistemicClass;
+            importance?: number;
+            privacyTier?: PrivacyTier;
+            metadataJson?: string;
+          }>(request);
+
+          const factText = body?.fact?.trim() ?? "";
+          if (factText.length < 4) {
+            return jsonResponse({ error: "Field 'fact' must be at least 4 characters." }, 400);
+          }
+
+          const res = await rememberFact(store, semantic, config, {
+            fact: factText,
+            space: body?.space,
+            keywords: body?.keywords,
+            epistemicClass: body?.epistemicClass,
+            importance: body?.importance,
+            privacyTier: body?.privacyTier,
+            metadataJson: body?.metadataJson ?? null,
+            nowIso,
+          });
+
+          if (res.inserted && res.fact.privacyTier !== "private_no_llm") {
+            await regenerateLivingProfile(store, nowIso);
+          }
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse(res, 201);
+        }
+
+        // POST /api/facts/correct — Bi-temporal supersession or archive
+        if (path === "/api/facts/correct" && request.method === "POST") {
+          const body = await parseJsonBody<{
+            oldFactId?: string;
+            newFact?: string;
+            space?: string;
+            keywords?: string;
+            deactivateOnly?: boolean;
+          }>(request);
+
+          const oldFactId = body?.oldFactId?.trim() ?? "";
+          if (!oldFactId) {
+            return jsonResponse({ error: "Field 'oldFactId' is required." }, 400);
+          }
+          const existing = await store.getFactById(oldFactId);
+          if (!existing) {
+            return jsonResponse({ error: "Fact not found." }, 404);
+          }
+
+          if (body?.deactivateOnly || !body?.newFact?.trim()) {
+            const ok = await store.deactivateFact(oldFactId, nowIso);
+            if (ok) await regenerateLivingProfile(store, nowIso);
+            ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+            return jsonResponse({ ok, deactivated: oldFactId });
+          }
+
+          const newFactText = body.newFact.trim();
+          const factNorm = normalizeCanonicalEnglish(newFactText);
+          const space = normalizeSpaceSlug(body.space || existing.space);
+          const newId = generateUlid();
+          const idempotencyKey = await computeIdempotencyKey(factNorm, `pwa-edit:${oldFactId}`);
+
+          const nextFact: FactRecord = {
+            id: newId,
+            idempotencyKey,
+            space,
+            fact: newFactText,
+            factNorm,
+            keywordsBi:
+              body.keywords?.trim() || factNorm.split(" ").slice(0, 8).join(" "),
+            epistemicClass: "direct_user_claim",
+            confidence: 0.98,
+            importance: existing.importance,
+            privacyTier: existing.privacyTier,
+            sourceEpisodeId: existing.sourceEpisodeId ?? null,
+            evidenceQuote: `Updated via PWA (replaces ${oldFactId})`,
+            validFrom: nowIso,
+            validTo: null,
+            recordedAt: nowIso,
+            supersededBy: null,
+            active: 1,
+            version: 1,
+            schemaVersion: 1,
+            metadataJson: JSON.stringify({ replaces: oldFactId }),
+            updatedAt: nowIso,
+          };
+
+          const { superseded } = await store.supersedeFact(oldFactId, nextFact, nowIso);
+          if (superseded) {
+            if (config.enableSemantic && semantic.isAvailable()) {
+              ctx.waitUntil(indexFactVector(store, semantic, nextFact, nowIso));
+            }
+            await regenerateLivingProfile(store, nowIso);
+          }
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: superseded, oldFactId, newFact: nextFact });
+        }
+
+        // GET / PUT /api/profile — Inspect or regenerate/edit Living Profile Anchor
+        if (path === "/api/profile" && request.method === "GET") {
+          const profile = (await store.getProfile()) ?? (await regenerateLivingProfile(store, nowIso));
+          return jsonResponse({ profile });
+        }
+        if (path === "/api/profile" && request.method === "PUT") {
+          const body = await parseJsonBody<{ markdown?: string; regenerate?: boolean }>(request);
+          if (body?.regenerate) {
+            const profile = await regenerateLivingProfile(store, nowIso);
+            ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+            return jsonResponse({ profile });
+          }
+          const md = body?.markdown?.trim() ?? "";
+          if (!md) return jsonResponse({ error: "Provide 'markdown' or 'regenerate: true'." }, 400);
+          const activeCount = (await store.listActiveFacts({ includePrivate: false, limit: 250 })).length;
+          const profile = await store.saveProfile(md.slice(0, 4200), activeCount, nowIso);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ profile });
+        }
+
+        // GET /api/diffs, POST /api/diffs/run, POST /api/diffs/resolve — Dreaming Diff Inbox
+        if (path === "/api/diffs" && request.method === "GET") {
+          const diffs = await store.listPendingDiffs("pending", 30);
+          return jsonResponse({ diffs });
+        }
+        if (path === "/api/diffs/run" && request.method === "POST") {
+          const result = await runConsolidationPass(store, chatProvider, config, nowIso);
+          const diffs = await store.listPendingDiffs("pending", 30);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ result, diffs });
+        }
+        if (path === "/api/diffs/resolve" && request.method === "POST") {
+          const body = await parseJsonBody<{ id?: string; decision?: "approved" | "rejected" }>(
+            request
+          );
+          if (!body?.id || (body.decision !== "approved" && body.decision !== "rejected")) {
+            return jsonResponse({ error: "Provide 'id' and decision ('approved'|'rejected')." }, 400);
+          }
+          const resolved = await applyPendingDiffDecision(
+            store,
+            semantic,
+            config,
+            body.id,
+            body.decision,
+            nowIso
+          );
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse(resolved);
+        }
+
+        // POST /api/embeddings/rebuild — Rebuild 1-bit vector shards on model swap
+        if (path === "/api/embeddings/rebuild" && request.method === "POST") {
+          const body = await parseJsonBody<{
+            embedEngine?: "cloudflare_bge_m3" | "nvidia_nim";
+          }>(request);
+          const engine = createSemanticEngine(runtimeEnv, runtimeConfig, body?.embedEngine);
+          const stats = await rebuildAllVectorShards(store, engine, nowIso);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse(stats);
+        }
+
+        // POST /api/sync — Instant 1-click immutable delta commit to Private GitHub Vault
+        if (path === "/api/sync" && request.method === "POST") {
+          if (!config.enableGithubSync) {
+            return jsonResponse({ synced: false, reason: "Disabled via ENABLE_GITHUB_SYNC=false." });
+          }
+          const result = await vault.syncDelta(store, nowIso);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse(result);
+        }
+
+        return jsonResponse({ error: `Unknown API route: ${path}` }, 404);
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : String(err) },
+          500
+        );
+      }
+    }
+
+    // 4. Static Assets Fallback (normally served directly at edge by Cloudflare Static Assets at 0ms CPU!)
+    if (env.ASSETS) {
+      return env.ASSETS.fetch(request);
+    }
+
+    return jsonResponse({ error: "Not found." }, 404);
+  },
+
+  /**
+   * Automated Cron Trigger (every 2 hours; 10ms CPU safe):
+   * 1. Runs lightweight Dreaming consolidation (respecting D1 60% write cap)
+   * 2. Commits tiny immutable English delta JSONL + PROFILE_ANCHOR.md to Private GitHub Repo (no-op if 0 new rows!)
+   */
+  async scheduled(
+    _controller: ScheduledController,
+    env: CompanionEnv,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    const store = new D1MemoryStore(env.DB);
+    const nowIso = new Date().toISOString();
+
+    const task = async () => {
+      // Load AES-256-GCM encrypted cloud settings so Cron inherits UI-configured GitHub/LLM keys!
+      const encryptedVaultBlob = await store.getMeta(SETTINGS_META_KEY);
+      const syncedSettings = await decryptSettingsVault(
+        encryptedVaultBlob,
+        env.COMPANION_BEARER_TOKEN
+      );
+      const cronEnv = mergeRequestKeys(env, null, syncedSettings);
+      const cronConfig = loadConfig(cronEnv);
+
+      if (cronConfig.enableConsolidation) {
+        const chatProvider = new MultiProviderChat(cronEnv, cronConfig);
+        await runConsolidationPass(store, chatProvider, cronConfig, nowIso);
+      }
+      if (cronConfig.enableGithubSync) {
+        const vault = new GitHubVaultExporter(cronEnv, cronConfig);
+        if (vault.isConfigured()) {
+          await vault.syncDelta(store, nowIso);
+        }
+      }
+      await store.flushDailyWriteMeter(nowIso);
+    };
+
+    ctx.waitUntil(task());
+  },
+};
