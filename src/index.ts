@@ -1,5 +1,5 @@
 /**
- * ŽYREN Companion v1.0 — Composition Root & Edge Router (`src/index.ts`)
+ * ŽYREN AI Companion v1.0 — Composition Root & Edge Router (`src/index.ts`)
  * - `/api/*` : Private PWA REST API (Bearer auth + same-origin + strict CSP + zero-`innerHTML` contract)
  * - `/mcp`   : Zero-dependency Streamable HTTP JSON-RPC 2.0 MCP Server (Antigravity / OpenCode / Any MCP)
  * - Static   : Served directly via Cloudflare Workers Static Assets (`run_worker_first = ["/api/*", "/mcp"]` -> 0ms CPU!)
@@ -72,7 +72,7 @@ export default {
     if (path === "/api/health" && request.method === "GET") {
       return jsonResponse({
         status: "ok",
-        app: "zyren-companion",
+        app: "zyren-ai-companion",
         version: "1.0.0",
         features: {
           semantic: config.enableSemantic,
@@ -312,7 +312,7 @@ export default {
               Authorization: `Bearer ${token}`,
               Accept: "application/vnd.github+json",
               "X-GitHub-Api-Version": "2022-11-28",
-              "User-Agent": "zyren-companion-v1",
+              "User-Agent": "zyren-ai-companion-v1",
             },
             signal: AbortSignal.timeout(8000),
           });
@@ -432,7 +432,7 @@ export default {
               : store.listActiveFacts({ includePrivate: false, limit: 15 }),
           ]);
           const lines = [
-            "You are ŽYREN Companion speaking in a real-time Gemini 4 Live voice conversation.",
+            "You are ŽYREN AI Companion speaking in a real-time Gemini 4 Live voice conversation.",
             "Match the user's spoken language and dialect naturally (including Egyptian Arabic, English, or any language).",
             "Keep spoken replies warm, concise, and conversational.",
           ];

@@ -108,7 +108,7 @@ class StubChatProvider implements ChatProvider {
   }
 }
 
-describe("ŽYREN Companion v1.0 — Core Architecture & Security Suite", () => {
+describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () => {
   it("1. Real SQLite FTS5 + 3 scoped triggers + JSON1 metadata_json validation", async () => {
     const { db, raw } = createRealSqliteD1();
     const store = new D1MemoryStore(db);
@@ -324,7 +324,7 @@ describe("ŽYREN Companion v1.0 — Core Architecture & Security Suite", () => {
       mockCtx().ctx
     );
     const initJson = (await initResp.json()) as { result: { serverInfo: { name: string } } };
-    expect(initJson.result.serverInfo.name).toBe("zyren-companion");
+    expect(initJson.result.serverInfo.name).toBe("zyren-ai-companion");
 
     // tools/list -> exactly 3 coarse tools
     const listResp = await worker.fetch(
@@ -382,7 +382,7 @@ describe("ŽYREN Companion v1.0 — Core Architecture & Security Suite", () => {
             name: "memory_correct",
             arguments: {
               old_fact_id: saved.id,
-              new_fact: "User uses Antigravity, OpenCode, and ŽYREN Companion PWA together.",
+              new_fact: "User uses Antigravity, OpenCode, and ŽYREN AI Companion PWA together.",
             },
           },
         }),
@@ -477,7 +477,7 @@ describe("ŽYREN Companion v1.0 — Core Architecture & Security Suite", () => {
     const config = loadConfig(env);
 
     await rememberFact(store, semantic, config, {
-      fact: "User built ŽYREN Companion to remain readable in Notepad in 2046.",
+      fact: "User built ŽYREN AI Companion to remain readable in Notepad in 2046.",
       space: "sovereignty",
       importance: 5,
       nowIso: "2026-12-10T14:00:00.000Z",

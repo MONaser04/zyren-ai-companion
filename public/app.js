@@ -1,5 +1,5 @@
 /**
- * ŽYREN Companion v1.0 — Pure-English, Icon-Driven Flagship 2026 Client (`public/app.js`)
+ * ŽYREN AI Companion v1.0 — Pure-English, Icon-Driven Flagship 2026 Client (`public/app.js`)
  * - ZERO `innerHTML` anywhere (safe DOM Markdown renderer + pure `createElement`/`textContent`)
  * - Persistent Multi-Conversation History (reload, switch, delete threads in sidebar)
  * - Desktop + Mobile Collapsible Sidebar
@@ -775,7 +775,7 @@
       if (typeof navigator.share === "function") {
         acts.appendChild(
           makeIconActionBtn("share", "Share reply", () => {
-            navigator.share({ title: "ŽYREN Companion", text }).catch(() => {});
+            navigator.share({ title: "ŽYREN AI Companion", text }).catch(() => {});
           })
         );
       }
@@ -1129,7 +1129,7 @@
     const claudePre = el("snippet-claude-code");
     if (claudePre) {
       claudePre.textContent =
-        `claude mcp add -s user --transport http zyren-companion "${url}" \\\n  --header "Authorization: Bearer YOUR_COMPANION_TOKEN"`;
+        `claude mcp add -s user --transport http zyren-ai-companion "${url}" \\\n  --header "Authorization: Bearer YOUR_COMPANION_TOKEN"`;
     }
 
     const openCodePre = el("snippet-opencode");
@@ -1137,7 +1137,7 @@
       openCodePre.textContent = JSON.stringify(
         {
           mcp: {
-            "zyren-companion": {
+            "zyren-ai-companion": {
               type: "remote",
               url,
               enabled: true,
@@ -1158,7 +1158,7 @@
       agyPre.textContent = JSON.stringify(
         {
           mcpServers: {
-            "zyren-companion": {
+            "zyren-ai-companion": {
               serverUrl: url,
               headers: {
                 Authorization: "Bearer YOUR_COMPANION_TOKEN",
@@ -2359,11 +2359,11 @@
         return;
       }
       const md = [
-        "# ŽYREN Companion Conversation Export",
+        "# ŽYREN AI Companion Conversation Export",
         `Exported: ${new Date().toISOString()}`,
         "",
         ...state.activeChatTranscript.map(
-          (m) => `## ${m.role === "user" ? "User" : m.role === "note" ? "Private Note" : "ŽYREN Companion"}\n${m.text}\n`
+          (m) => `## ${m.role === "user" ? "User" : m.role === "note" ? "Private Note" : "ŽYREN AI Companion"}\n${m.text}\n`
         ),
       ].join("\n");
       downloadTextFile(`zyren-chat-${new Date().toISOString().slice(0, 10)}.md`, md);

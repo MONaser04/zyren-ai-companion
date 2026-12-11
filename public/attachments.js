@@ -1,5 +1,5 @@
 /**
- * ZYREN Companion — Zero-Dependency Universal Client-Side Attachment Processor (`public/attachments.js`)
+ * ŽYREN AI Companion — Zero-Dependency Universal Client-Side Attachment Processor (`public/attachments.js`)
  * Runs 100% in the browser (`0ms` Cloudflare Worker CPU!) and supports:
  * 1. Images (PNG/JPG/WebP/GIF/HEIC) with smart mobile auto-resize
  * 2. Video & Audio (inlineData <= 7MB, or direct browser upload to Gemini Files API up to 2GB!)

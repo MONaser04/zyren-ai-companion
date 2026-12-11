@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ŽYREN Companion v1.0 — 20-Year Sovereignty Rebuild Script (`tools/rebuild_from_git.py`)
+ŽYREN AI Companion v1.0 — 20-Year Sovereignty Rebuild Script (`tools/rebuild_from_git.py`)
 
 Replays every immutable plaintext delta file (`deltas/**/*.jsonl`) + `PROFILE_ANCHOR.md`
 from your Private GitHub / Local Laptop Vault into a brand-new, identical SQLite + FTS5
@@ -191,7 +191,7 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Rebuild ŽYREN Companion SQLite + FTS5 DB from sovereign Git plaintext vault."
+        description="Rebuild ŽYREN AI Companion SQLite + FTS5 DB from sovereign Git plaintext vault."
     )
     parser.add_argument("--vault-dir", required=True, type=Path, help="Path to local zyren-memory-vault clone")
     parser.add_argument("--output-db", required=True, type=Path, help="Output SQLite database file path")

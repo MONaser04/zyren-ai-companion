@@ -1,8 +1,8 @@
 {
-  "name": "zyren-companion",
+  "name": "zyren-ai-companion",
   "version": "1.0.0",
   "private": true,
-  "description": "ŽYREN Companion v1.0 — Zero-trust, $0/no-card, Hexagonal Modular Monolith lifelong personal AI memory & companion on Cloudflare Workers + D1 + MCP + Private PWA.",
+  "description": "ŽYREN AI Companion v1.0 — Zero-trust, $0/no-card, Hexagonal Modular Monolith lifelong personal AI memory & companion on Cloudflare Workers + D1 + MCP + Private PWA.",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",

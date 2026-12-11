@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ŽYREN Companion — Zero-Dependency Stdio-to-HTTPS MCP Bridge
+ * ŽYREN AI Companion — Zero-Dependency Stdio-to-HTTPS MCP Bridge
  * Forwards newline-delimited JSON-RPC 2.0 MCP messages over stdio directly to
  * your live Cloudflare Workers `/mcp` endpoint (so every IDE shares real-time D1 memory).
  * Reads `COMPANION_BEARER_TOKEN` from env or sibling `../.dev.vars` (never hardcoded!).

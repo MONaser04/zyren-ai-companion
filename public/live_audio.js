@@ -1,5 +1,5 @@
 /**
- * ŽYREN Companion v1.0 — Gemini Live API Real-Time Audio Engine (`public/live_audio.js`)
+ * ŽYREN AI Companion v1.0 — Gemini Live API Real-Time Audio Engine (`public/live_audio.js`)
  * Implements official `v1beta` BidiGenerateContent WebSocket protocol for:
  * 1. `gemini-transcribe-live-1` (streaming 16kHz PCM mic -> real-time interim + final text)
  * 2. `gemini-4-live` (bidirectional 16kHz in / 24kHz out PCM voice conversation with

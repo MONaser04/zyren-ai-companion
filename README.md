@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="public/brand/zyren-mark-2d.png" alt="ŽYREN Companion Emblem" width="92" />
+<img src="public/brand/zyren-mark-2d.png" alt="ŽYREN AI Companion Emblem" width="92" />
 
-# ŽYREN Companion
+# ŽYREN AI Companion
 
 **Your Sovereign Lifelong AI Companion — Permanent Cross-Device & Cross-IDE Memory at `$0/month`**
 
@@ -27,12 +27,12 @@ Served directly from Cloudflare Static Assets at **`0ms` Worker CPU** with **zer
 <table>
   <tr>
     <td width="72%" align="center" valign="top">
-      <img src="docs/assets/desktop-workspace.png" alt="ŽYREN Companion Desktop Workspace" width="100%" />
+      <img src="docs/assets/desktop-workspace.png" alt="ŽYREN AI Companion Desktop Workspace" width="100%" />
       <br />
       <sub><b>Desktop Workspace (1280×800)</b> — Persistent threads, live model &amp; official thinking level pill, live web toggle, auto-compacting, and 3-2-1 vault status.</sub>
     </td>
     <td width="28%" align="center" valign="top">
-      <img src="docs/assets/mobile-flagship.png" alt="ŽYREN Companion Mobile PWA" width="100%" />
+      <img src="docs/assets/mobile-flagship.png" alt="ŽYREN AI Companion Mobile PWA" width="100%" />
       <br />
       <sub><b>Mobile PWA (390×844)</b> — Zero horizontal overflow, iOS/Android safe-area insets, native Back-gesture routing, and inline Gemini 4 Live voice + camera.</sub>
     </td>
@@ -41,11 +41,11 @@ Served directly from Cloudflare Static Assets at **`0ms` Worker CPU** with **zer
 
 ---
 
-## Why ŽYREN Companion? (Architecture Comparison)
+## Why ŽYREN AI Companion? (Architecture Comparison)
 
-Most personal AI setups force an unacceptable trade-off: **platform lock-in** (your memory dies inside one vendor's walled garden), **heavy local daemons** (security risk, broken mobile access, high RAM), or **expensive managed vector DBs**. ŽYREN Companion eliminates all three:
+Most personal AI setups force an unacceptable trade-off: **platform lock-in** (your memory dies inside one vendor's walled garden), **heavy local daemons** (security risk, broken mobile access, high RAM), or **expensive managed vector DBs**. ŽYREN AI Companion eliminates all three:
 
-| Capability / Criterion | **ŽYREN Companion** | **OpenClaw / Local Daemons** | **Platform Memory** *(ChatGPT / Gemini / Claude)* | **Self-Hosted Mem0 / Zep + Neo4j** |
+| Capability / Criterion | **ŽYREN AI Companion** | **OpenClaw / Local Daemons** | **Platform Memory** *(ChatGPT / Gemini / Claude)* | **Self-Hosted Mem0 / Zep + Neo4j** |
 | :--- | :--- | :--- | :--- | :--- |
 | **Monthly Infrastructure Cost** | **`$0/mo` forever** *(zero credit card)* | `$0` + always-on host/VPS electricity | `$20–$200/mo` per vendor | `$15–$80/mo` *(VPS + Neo4j/Qdrant)* |
 | **Cross-IDE Live Shared Memory** | **Native `/mcp`** *(Antigravity, Claude Code, OpenCode)* | Fragmented / local socket | **Locked inside single app** | Requires custom MCP wrapper |
@@ -59,7 +59,7 @@ Most personal AI setups force an unacceptable trade-off: **platform lock-in** (y
 
 ## System Architecture
 
-ŽYREN Companion is engineered as a **Hexagonal Modular Monolith (`Ports & Adapters`)** running on Cloudflare Workers Free (`10ms` CPU cap) + `1` Free D1 SQLite database (`500 MB`) + Workers AI (`10,000 Neurons/day`, Zero Data Retention). The core domain (`src/memory.ts`) contains **zero Cloudflare, HTTP, or vendor SDK imports**.
+ŽYREN AI Companion is engineered as a **Hexagonal Modular Monolith (`Ports & Adapters`)** running on Cloudflare Workers Free (`10ms` CPU cap) + `1` Free D1 SQLite database (`500 MB`) + Workers AI (`10,000 Neurons/day`, Zero Data Retention). The core domain (`src/memory.ts`) contains **zero Cloudflare, HTTP, or vendor SDK imports**.
 
 ```mermaid
 flowchart TB
@@ -133,7 +133,7 @@ sequenceDiagram
 
 ## 1-Bit Binary Quantization Efficiency (`< 1ms` Edge Recall)
 
-Standard `1024`-dim `float32` embeddings consume `4,096` bytes per fact and quickly blow past serverless CPU and row limits. ŽYREN Companion quantizes `@cf/baai/bge-m3` (`100+` languages) to **1-bit sign vectors** packed into `<= 256 KB` shards (`2,000` facts/shard — well under Cloudflare D1's `2 MB` BLOB ceiling) and scans them with a lookup-table XOR+popcount Hamming kernel in **under `1ms`**, fused via Reciprocal Rank Fusion (`RRF, k = 60`) with native SQLite `porter unicode61` FTS5:
+Standard `1024`-dim `float32` embeddings consume `4,096` bytes per fact and quickly blow past serverless CPU and row limits. ŽYREN AI Companion quantizes `@cf/baai/bge-m3` (`100+` languages) to **1-bit sign vectors** packed into `<= 256 KB` shards (`2,000` facts/shard — well under Cloudflare D1's `2 MB` BLOB ceiling) and scans them with a lookup-table XOR+popcount Hamming kernel in **under `1ms`**, fused via Reciprocal Rank Fusion (`RRF, k = 60`) with native SQLite `porter unicode61` FTS5:
 
 ```mermaid
 xychart-beta
@@ -155,7 +155,7 @@ xychart-beta
 ## Verified Feature Suite
 
 ### 1. Model-Agnostic Multi-Protocol Engine & Native Reasoning Controls (`src/providers.ts`, `src/thinking_catalog.ts`)
-Models evolve every quarter — **your companion shouldn't be hardcoded to any single vendor or model generation.** ŽYREN Companion separates **Chat Intelligence** (plug in any provider or model you want) from **Dedicated Real-Time Audio & Semantic Primitives** (all swappable via Hexagonal Ports):
+Models evolve every quarter — **your companion shouldn't be hardcoded to any single vendor or model generation.** ŽYREN AI Companion separates **Chat Intelligence** (plug in any provider or model you want) from **Dedicated Real-Time Audio & Semantic Primitives** (all swappable via Hexagonal Ports):
 
 | Layer | Architecture & Capabilities | Plug-and-Play Flexibility |
 | :--- | :--- | :--- |
@@ -209,7 +209,7 @@ Attach via Paperclip, Drag-and-Drop, or Clipboard Paste (`Ctrl+V`). Heavy parsin
 ## Hexagonal 5-Port Layout
 
 ```text
-zyren-companion/
+zyren-ai-companion/
 ├── migrations/
 │   ├── 0001_init.sql              # Core bi-temporal schema, FTS5 porter + 3 triggers, JSON1 checks
 │   ├── 0002_conversations.sql     # Persistent multi-conversation threads
@@ -260,8 +260,8 @@ zyren-companion/
 ### 1. Local Development & Test Verification
 
 ```bash
-git clone https://github.com/MONaser04/zyren-companion.git
-cd zyren-companion
+git clone https://github.com/MONaser04/zyren-ai-companion.git
+cd zyren-ai-companion
 npm install
 
 # Copy clean templates (both files are strictly gitignored!)
@@ -305,7 +305,7 @@ Your Worker exposes a zero-dependency Streamable HTTP MCP endpoint at **`https:/
 
 ### Claude Code CLI
 ```bash
-claude mcp add -s user --transport http zyren-companion "https://<your-worker>.workers.dev/mcp" \
+claude mcp add -s user --transport http zyren-ai-companion "https://<your-worker>.workers.dev/mcp" \
   --header "Authorization: Bearer <YOUR_COMPANION_BEARER_TOKEN>"
 ```
 
@@ -313,7 +313,7 @@ claude mcp add -s user --transport http zyren-companion "https://<your-worker>.w
 ```json
 {
   "mcp": {
-    "zyren-companion": {
+    "zyren-ai-companion": {
       "enabled": true,
       "type": "remote",
       "url": "https://<your-worker>.workers.dev/mcp",
@@ -331,9 +331,9 @@ Set `COMPANION_BEARER_TOKEN` and `ZYREN_MCP_URL` in `.dev.vars`, then register:
 ```json
 {
   "mcpServers": {
-    "zyren-companion": {
+    "zyren-ai-companion": {
       "command": "node",
-      "args": ["/absolute/path/to/zyren-companion/tools/mcp_stdio_bridge.mjs"]
+      "args": ["/absolute/path/to/zyren-ai-companion/tools/mcp_stdio_bridge.mjs"]
     }
   }
 }

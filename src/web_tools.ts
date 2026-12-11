@@ -155,7 +155,7 @@ export async function readPublicUrl(rawUrl: string, timeoutMs = 8000): Promise<U
     const resp = await fetch(href, {
       redirect: "follow",
       headers: {
-        "User-Agent": "ZyrenCompanion/1.0 (+https://zyren-companion.workers.dev)",
+        "User-Agent": "ZyrenAICompanion/1.0 (+https://github.com/MONaser04/zyren-ai-companion)",
         Accept: "text/html,text/plain,application/json;q=0.9,*/*;q=0.5",
       },
       signal: AbortSignal.timeout(timeoutMs),
@@ -292,7 +292,7 @@ export async function runLiveWebSearch(
       cleanQuery
     )}&srlimit=${maxResults}&format=json`;
     const resp = await fetch(wikiUrl, {
-      headers: { "User-Agent": "ZyrenCompanion/1.0" },
+      headers: { "User-Agent": "ZyrenAICompanion/1.0" },
       signal: AbortSignal.timeout(5000),
     });
     if (resp.ok) {

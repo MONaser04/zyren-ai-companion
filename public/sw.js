@@ -1,4 +1,4 @@
-const CACHE_NAME = "zyren-companion-shell-v10";
+const CACHE_NAME = "zyren-ai-companion-shell-v11";
 const SHELL_ASSETS = [
   "/",
   "/index.html",

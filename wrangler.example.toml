@@ -1,4 +1,4 @@
-name = "zyren-companion"
+name = "zyren-ai-companion"
 main = "src/index.ts"
 compatibility_date = "2026-12-08"
 

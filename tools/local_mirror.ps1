@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  ŽYREN Companion v1.0 — Layer 3 Local Laptop Physical Mirror (`3-2-1` Sovereignty)
+  ŽYREN AI Companion v1.0 — Layer 3 Local Laptop Physical Mirror (`3-2-1` Sovereignty)
   Zero-RAM scheduled `git pull --ff-only` mirror of your Private GitHub Memory Vault
   onto your laptop's local drive, with optional offline SQLite snapshot rebuild.
 
@@ -24,7 +24,7 @@ $ScriptPath = $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $ScriptPath)
 
 if ($InstallScheduledTask) {
-  $TaskName = "ZyrenCompanionLocalMirror"
+  $TaskName = "ZyrenAICompanionLocalMirror"
   $ArgList = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`" -VaultDir `"$VaultDir`""
   if ($RepoUrl) { $ArgList += " -RepoUrl `"$RepoUrl`"" }
   if ($RebuildSqlite) { $ArgList += " -RebuildSqlite" }

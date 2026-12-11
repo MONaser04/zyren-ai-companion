@@ -171,7 +171,7 @@ export class McpChannelAdapter implements ChannelAdapter {
 
     if (request.method === "GET") {
       return jsonResponse({
-        name: "zyren-companion",
+        name: "zyren-ai-companion",
         version: "1.0.0",
         transport: "streamable-http",
         protocolVersion: MCP_PROTOCOL_VERSION,
@@ -202,7 +202,7 @@ export class McpChannelAdapter implements ChannelAdapter {
         return rpcResult(id, {
           protocolVersion: MCP_PROTOCOL_VERSION,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "zyren-companion", version: "1.0.0" },
+          serverInfo: { name: "zyren-ai-companion", version: "1.0.0" },
         });
 
       case "ping":

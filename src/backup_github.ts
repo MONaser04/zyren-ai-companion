@@ -49,7 +49,7 @@ export class GitHubVaultExporter implements VaultExporter {
       Authorization: `Bearer ${this.token}`,
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "zyren-companion-v1",
+      "User-Agent": "zyren-ai-companion-v1",
       "Content-Type": "application/json",
     };
   }
