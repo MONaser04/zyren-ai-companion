@@ -260,7 +260,7 @@ zyren-companion/
 ### 1. Local Development & Test Verification
 
 ```bash
-git clone https://github.com/<YOUR_USER>/zyren-companion.git
+git clone https://github.com/MONaser04/zyren-companion.git
 cd zyren-companion
 npm install
 
