@@ -18,6 +18,11 @@ import {
   type SyncedUserSettings,
 } from "./crypto_vault";
 import { createSemanticEngine } from "./embeddings";
+import {
+  buildHarnessContext,
+  processHarnessCheckpoint,
+  type HarnessCheckpointRequest,
+} from "./harness";
 import { McpChannelAdapter } from "./mcp";
 import {
   computeIdempotencyKey,
@@ -135,6 +140,60 @@ export default {
       const nowIso = new Date().toISOString();
 
       try {
+        // GET /api/harness/context — Universal <3ms startup context for Antigravity, OpenCode, Claude Code, Cursor, etc.
+        if (path === "/api/harness/context" && request.method === "GET") {
+          const workspace = url.searchParams.get("workspace") ?? "";
+          const harness = url.searchParams.get("harness") ?? "ide";
+          const result = await buildHarnessContext(store, runtimeSemantic, runtimeConfig, {
+            harness,
+            workspace,
+          });
+          return jsonResponse(result);
+        }
+
+        // POST /api/harness/checkpoint — Universal server-side signal distillation & bi-temporal project state sync
+        if (path === "/api/harness/checkpoint" && request.method === "POST") {
+          const body = await parseJsonBody<HarnessCheckpointRequest>(request);
+          if (!body || !body.harness || !body.workspace) {
+            return jsonResponse(
+              { ok: false, error: "Fields 'harness' and 'workspace' are required." },
+              400
+            );
+          }
+          // Pick a FAST, low-latency distillation model (never stall background checkpoints on heavy thinking!)
+          let preferredProvider = body.providerId;
+          let preferredModel = body.model;
+          if (!preferredProvider) {
+            if (runtimeEnv.GEMINI_API_KEY?.trim()) {
+              preferredProvider = "gemini";
+              preferredModel = "gemini-2.5-flash";
+            } else if (runtimeEnv.GROQ_API_KEY?.trim()) {
+              preferredProvider = "groq";
+              preferredModel = "llama-3.3-70b-versatile";
+            } else if (runtimeEnv.AI) {
+              preferredProvider = "cloudflare_ai";
+              preferredModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+            } else {
+              preferredProvider = syncedSettings?.providerId || undefined;
+              preferredModel = syncedSettings?.model || undefined;
+            }
+          }
+          const result = await processHarnessCheckpoint(
+            store,
+            chatProvider,
+            runtimeSemantic,
+            runtimeConfig,
+            {
+              ...body,
+              providerId: preferredProvider,
+              model: preferredModel,
+            },
+            nowIso
+          );
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse(result);
+        }
+
         // GET /api/bootstrap — Load UI state in one round-trip
         if (path === "/api/bootstrap" && request.method === "GET") {
           const todayYmd = nowIso.slice(0, 10);

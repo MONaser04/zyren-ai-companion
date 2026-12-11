@@ -10,7 +10,7 @@
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare_Workers-Edge_$0-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/workers/)
 [![Cloudflare D1](https://img.shields.io/badge/SQLite_FTS5_+_1--Bit_BQ-D1_500MB-0051C3?style=for-the-badge&logo=sqlite&logoColor=white)](https://developers.cloudflare.com/d1/)
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP-6366F1?style=for-the-badge)](https://modelcontextprotocol.io/)
-[![Tests](https://img.shields.io/badge/Vitest-15%2F15_Passing-10B981?style=for-the-badge&logo=vitest&logoColor=white)](tests/companion.test.ts)
+[![Tests](https://img.shields.io/badge/Vitest-16%2F16_Passing-10B981?style=for-the-badge&logo=vitest&logoColor=white)](tests/companion.test.ts)
 [![Security](https://img.shields.io/badge/Security-OWASP_ASI06:2026-8B5CF6?style=for-the-badge)](https://genai.owasp.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0F172A?style=for-the-badge)](LICENSE)
 
@@ -184,6 +184,7 @@ Attach via Paperclip, Drag-and-Drop, or Clipboard Paste (`Ctrl+V`). Heavy parsin
 - **Automatic Memory Persistence:** Ending a live session saves the full conversation thread and extracts durable canonical English facts into D1 automatically.
 
 ### 4. Live Internet Grounding, URL Reader & Conversation Power Tools
+- **Universal Cross-IDE Automatic Sync (`GET /api/harness/context` + `POST /api/harness/checkpoint`):** Solves the #1 flaw of prompt-only MCP memory (agents forgetting to call `memory_remember` during long coding sessions). Any IDE harness (**Antigravity** via `hooks.json`, **OpenCode** via `tools/opencode_plugin.js`, **Claude Code** via `SessionStart`/`Stop`, or any future harness via `tools/harness_sync.mjs`) automatically injects `<top_rules> + <active_project_state> + <living_profile>` on session start and asynchronously distills **signal-only milestones & bi-temporal project state snapshots (`project_state:<workspace>`)** on cooldown — zero IDE lag, zero bloat, and local secret scrubbing before HTTPS transmission.
 - **Pinned Top Rules (`Tier 0` Always-In-Context Core Memory):** Promote enduring standing boundaries and high-priority personal rules (up to `25`, distinct from temporary one-off task instructions) so they stay injected at the top of every PWA chat, Gemini 4 Live voice session, and IDE (`Antigravity`, `OpenCode`, `Claude Code`) regardless of age — controlled both manually in **Memory Vault -> Top Rules** and autonomously by AI via `<memory_ops>` or MCP (`memory_pin_top` / `memory_unpin_top`). Demoting a Top Rule returns it cleanly to regular active memory without archiving or losing it.
 - **Zero-Delete Sovereignty Shield (Engine-Level Archive-Only Protection):** Permanent deletion (`DELETE`) is **physically blocked at the SQLite database engine level** (`BEFORE DELETE RAISE(ABORT, 'ZERO_DELETE_POLICY')` triggers on `facts`, `episodes`, and `conversations`), rejected with HTTP `405` on REST, and absent from MCP and the UI. Neither an AI hallucination, prompt injection, nor an accidental click can erase lifelong memory — every removal is a reversible **Archive** with full actor provenance (`user | ai | mcp`), reason, and 1-click **Restore** (plus an OWASP `ASI06:2026` cap of `<= 2` autonomous archives per AI turn).
 - **Live Web Search (`Web` toggle):** Native `googleSearch` + `urlContext` on Gemini, native `web_search` on Anthropic, and optional free **Tavily** (`1,000/mo`, no card) or zero-key DuckDuckGo + Wikipedia fallback on all other providers — with clickable source citation pills.
@@ -217,10 +218,12 @@ zyren-ai-companion/
 │   ├── 0001_init.sql              # Core bi-temporal schema, FTS5 porter + 3 triggers, JSON1 checks
 │   ├── 0002_conversations.sql     # Persistent multi-conversation threads
 │   ├── 0003_compaction.sql        # Rolling conversation summary & auto-compacting metadata
-│   └── 0004_top_rules_and_zero_delete.sql # Pinned Top Rules, Archive audit trail & SQLite BEFORE DELETE guards
+│   ├── 0004_top_rules_and_zero_delete.sql # Pinned Top Rules, Archive audit trail & SQLite BEFORE DELETE guards
+│   └── 0005_project_state_and_harness_sync.sql # Bi-temporal `state_key` slots & universal harness checkpoints
 ├── src/
 │   ├── ports.ts                   # 5 explicit Hexagonal Port interfaces (zero vendor lock-in)
 │   ├── memory.ts                  # Pure domain core (ULID, RRF recall, OWASP fencing, streaming filter)
+│   ├── harness.ts                 # Universal Cross-IDE context builder & signal-only checkpoint distiller
 │   ├── compact.ts                 # Auto-compacting rolling summary engine
 │   ├── thinking_catalog.ts        # Protocol-native per-model thinking/reasoning adapter registry
 │   ├── providers.ts               # 4 native protocols + Workers AI + SSE streaming engine

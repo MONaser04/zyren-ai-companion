@@ -1,0 +1,168 @@
+/**
+ * ŽYREN AI Companion — Universal OpenCode Native Sync Plugin (`zyren-companion-sync.js`)
+ *
+ * Auto-loaded by OpenCode from `~/.config/opencode/plugins/zyren-companion-sync.js`:
+ * 1. `experimental.chat.system.transform`: Injects Pinned Top Rules + Active Project State + Living Profile
+ *    automatically (5-minute memory cache, <3s timeout, 100% fail-open).
+ * 2. `event` (`session.idle`): Periodically sends scrubbed incremental session turns to
+ *    `POST /api/harness/checkpoint` so milestones & project state stay synced across IDEs & Mobile PWA!
+ */
+
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
+
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const CHECKPOINT_COOLDOWN_MS = 15 * 60 * 1000;
+const MIN_IDLE_EVENTS_BEFORE_SYNC = 4;
+
+function readConfigFromOpenCodeOrEnv() {
+  let token = (process.env.COMPANION_BEARER_TOKEN || "").trim();
+  let mcpUrl = (process.env.ZYREN_MCP_URL || process.env.ZYREN_COMPANION_URL || "").trim();
+
+  // Fallback 1: read from ~/.config/opencode/opencode.json `mcp.zyren-companion`
+  if (!token || !mcpUrl) {
+    const ocPath = join(homedir(), ".config", "opencode", "opencode.json");
+    if (existsSync(ocPath)) {
+      try {
+        const cfg = JSON.parse(readFileSync(ocPath, "utf8"));
+        const entry = cfg?.mcp?.["zyren-companion"];
+        if (entry?.url && !mcpUrl) mcpUrl = String(entry.url).trim();
+        const auth = entry?.headers?.Authorization || entry?.headers?.authorization;
+        if (typeof auth === "string" && !token) {
+          token = auth.replace(/^Bearer\s+/i, "").trim();
+        }
+      } catch {
+        // Ignore parse error
+      }
+    }
+  }
+
+  const baseUrl = mcpUrl.replace(/\/mcp\/?$/i, "").replace(/\/+$/, "");
+  return { baseUrl, token };
+}
+
+function scrubSecrets(text) {
+  return String(text || "")
+    .replace(/-----BEGIN [A-Z0-9 ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]+PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
+    .replace(/\b(AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-(?:proj|ant|live|test)-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z_-]{20,}|tvly-[0-9A-Za-z_-]{15,})\b/g, "[REDACTED_KEY]")
+    .replace(/(Authorization:\s*Bearer\s+)[^\s"'`]+/gi, "$1[REDACTED_TOKEN]");
+}
+
+export const ZyrenCompanionSyncPlugin = async ({ client, directory }) => {
+  const workspaceName = basename(String(directory || process.cwd()).replace(/[\\/]+$/, "")) || "general";
+  let cachedContext = "";
+  let cachedAt = 0;
+
+  // Track per-session idle count & last checkpoint time in memory
+  const sessionTracker = new Map();
+
+  async function getFreshContext() {
+    if (cachedContext && Date.now() - cachedAt < CACHE_TTL_MS) {
+      return cachedContext;
+    }
+    const { baseUrl, token } = readConfigFromOpenCodeOrEnv();
+    if (!baseUrl || !token) return "";
+    try {
+      const qs = new URLSearchParams({ harness: "opencode", workspace: workspaceName });
+      const resp = await fetch(`${baseUrl}/api/harness/context?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!resp.ok) return cachedContext;
+      const data = await resp.json();
+      if (data?.contextBlock) {
+        cachedContext = data.contextBlock;
+        cachedAt = Date.now();
+      }
+      return cachedContext;
+    } catch {
+      return cachedContext;
+    }
+  }
+
+  async function maybeSyncSession(sessionId) {
+    const { baseUrl, token } = readConfigFromOpenCodeOrEnv();
+    if (!baseUrl || !token || !sessionId) return;
+
+    const tracker = sessionTracker.get(sessionId) || { idleCount: 0, lastSentAt: 0 };
+    tracker.idleCount += 1;
+    const elapsed = Date.now() - tracker.lastSentAt;
+    const shouldSync =
+      tracker.idleCount >= MIN_IDLE_EVENTS_BEFORE_SYNC ||
+      (tracker.idleCount >= 2 && elapsed >= CHECKPOINT_COOLDOWN_MS);
+
+    sessionTracker.set(sessionId, tracker);
+    if (!shouldSync) return;
+
+    tracker.idleCount = 0;
+    tracker.lastSentAt = Date.now();
+
+    try {
+      let messages = [];
+      if (client?.session?.messages) {
+        const res = await client.session.messages({ path: { id: sessionId } });
+        messages = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+      }
+      const turns = [];
+      for (const m of messages.slice(-16)) {
+        const role = m?.info?.role || m?.role;
+        if (role !== "user" && role !== "assistant") continue;
+        const parts = Array.isArray(m?.parts) ? m.parts : [];
+        const text = parts
+          .filter((p) => p && (p.type === "text" || typeof p.text === "string"))
+          .map((p) => p.text)
+          .join("\n")
+          .trim();
+        if (text.length >= 6) {
+          turns.push({ role, text: scrubSecrets(text).slice(0, 1100) });
+        }
+      }
+      if (turns.length === 0) return;
+
+      await fetch(`${baseUrl}/api/harness/checkpoint`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          harness: "opencode",
+          sessionId,
+          workspace: workspaceName,
+          workspaceTitle: workspaceName,
+          turns,
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+      // Invalidate cached context so next turn sees updated project state
+      cachedAt = 0;
+    } catch {
+      // Fail-open: never disrupt OpenCode
+    }
+  }
+
+  return {
+    "experimental.chat.system.transform": async (_input, output) => {
+      const ctxBlock = await getFreshContext();
+      if (ctxBlock && Array.isArray(output?.system)) {
+        output.system.push(ctxBlock);
+      }
+    },
+    event: async ({ event }) => {
+      if (event?.type === "session.idle") {
+        const sessionId =
+          event?.properties?.sessionID ||
+          event?.data?.sessionID ||
+          event?.sessionID ||
+          "";
+        if (sessionId) {
+          // Non-blocking background checkpoint
+          void maybeSyncSession(String(sessionId));
+        }
+      }
+    },
+  };
+};
+
+export default ZyrenCompanionSyncPlugin;

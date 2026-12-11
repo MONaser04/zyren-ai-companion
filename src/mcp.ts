@@ -84,7 +84,12 @@ const MCP_TOOLS = [
         },
         space: {
           type: "string",
-          description: "Lowercase topic/project space slug (default: 'general').",
+          description: "Lowercase topic/project space slug (e.g. 'projects', 'preferences', 'goals', 'identity'; default: 'general').",
+        },
+        state_key: {
+          type: "string",
+          description:
+            "Optional bi-temporal slot key (e.g. 'project_state:zyren-ai-tutor'). When set, automatically supersedes the previous active fact with the same state_key while keeping full history (zero bloat!).",
         },
         keywords: {
           type: "string",
@@ -344,8 +349,9 @@ export class McpChannelAdapter implements ChannelAdapter {
         const limit = Math.max(1, Math.min(20, Number(args.limit ?? 8)));
         const includeArchived = Boolean(args.include_archived);
 
-        const [topRules, profile, hits, spaces, archivedHits] = await Promise.all([
+        const [topRules, projectStates, profile, hits, spaces, archivedHits] = await Promise.all([
           this.store.listTopRules({ includePrivate: false, limit: MAX_TOP_RULES }),
+          this.store.listActiveProjectStates(12),
           this.store.getProfile(),
           recallMemories(this.store, this.semantic, this.config, {
             query,
@@ -366,6 +372,13 @@ export class McpChannelAdapter implements ChannelAdapter {
             space: t.space,
             fact: t.fact,
             pinned_at: t.pinnedAt ?? t.validFrom,
+          })),
+          active_project_states: projectStates.map((p) => ({
+            id: p.id,
+            state_key: p.stateKey,
+            project: (p.stateKey ?? "").replace(/^project_state:/, ""),
+            fact: p.fact,
+            updated_at: p.updatedAt,
           })),
           living_profile: profile?.markdown ?? "",
           spaces,
@@ -405,7 +418,9 @@ export class McpChannelAdapter implements ChannelAdapter {
         if (factText.length < 4) {
           return rpcError(id, -32602, "Argument 'fact' must be a non-empty canonical English claim.");
         }
-        const space = normalizeSpaceSlug(args.space ? String(args.space) : "general");
+        const rawSpace = args.space ?? args.category ?? args.project ?? args.domain ?? "general";
+        const space = normalizeSpaceSlug(String(rawSpace));
+        const stateKey = typeof args.state_key === "string" && args.state_key.trim() ? args.state_key.trim() : undefined;
         const keywords = args.keywords ? String(args.keywords) : undefined;
         const epistemicClass = (args.epistemic_class ?? "direct_user_claim") as EpistemicClass;
         const importance = Math.max(1, Math.min(5, Number(args.importance ?? 3)));
@@ -424,7 +439,7 @@ export class McpChannelAdapter implements ChannelAdapter {
           updatedAt: nowIso,
         });
 
-        const { fact, inserted, topCapped } = await rememberFact(
+        const { fact, inserted, supersededId, topCapped } = await rememberFact(
           this.store,
           this.semantic,
           this.config,
@@ -435,12 +450,18 @@ export class McpChannelAdapter implements ChannelAdapter {
             epistemicClass,
             importance,
             isTop,
+            stateKey,
             sourceEpisodeId: epId,
             nowIso,
           }
         );
 
-        if (inserted && (fact.isTop === 1 || (epistemicClass === "direct_user_claim" && importance >= 3))) {
+        if (
+          inserted &&
+          (fact.isTop === 1 ||
+            Boolean(fact.stateKey) ||
+            (epistemicClass === "direct_user_claim" && importance >= 3))
+        ) {
           await regenerateLivingProfile(this.store, nowIso);
         }
 
@@ -452,6 +473,8 @@ export class McpChannelAdapter implements ChannelAdapter {
                 inserted,
                 id: fact.id,
                 space: fact.space,
+                state_key: fact.stateKey ?? undefined,
+                superseded_id: supersededId,
                 fact: fact.fact,
                 is_top: fact.isTop === 1,
                 top_capped: Boolean(topCapped),

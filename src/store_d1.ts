@@ -9,6 +9,7 @@ import type {
   ConversationRecord,
   EpisodeRecord,
   FactRecord,
+  HarnessCheckpointRecord,
   MemoryStore,
   PendingDiffRecord,
   ProfileAnchor,
@@ -100,6 +101,7 @@ function rowToFact(r: Record<string, unknown>): FactRecord {
     archivedAt: r.archived_at == null ? null : String(r.archived_at),
     archivedBy: (r.archived_by == null ? null : String(r.archived_by)) as ArchiveActor | null,
     archiveReason: r.archive_reason == null ? null : String(r.archive_reason),
+    stateKey: r.state_key == null ? null : String(r.state_key),
     version: Number(r.version ?? 1),
     schemaVersion: Number(r.schema_version ?? 1),
     metadataJson: r.metadata_json == null ? null : String(r.metadata_json),
@@ -371,9 +373,9 @@ export class D1MemoryStore implements MemoryStore {
          (id, idempotency_key, space, fact, fact_norm, keywords_bi, epistemic_class,
           confidence, importance, privacy_tier, source_episode_id, evidence_quote,
           valid_from, valid_to, recorded_at, superseded_by, active, is_top, pinned_at,
-          archived, archived_at, archived_by, archive_reason, version,
+          archived, archived_at, archived_by, archive_reason, state_key, version,
           schema_version, metadata_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(idempotency_key) DO NOTHING`
       )
       .bind(
@@ -400,6 +402,7 @@ export class D1MemoryStore implements MemoryStore {
         fact.archivedAt ?? null,
         fact.archivedBy ?? null,
         fact.archiveReason ?? null,
+        fact.stateKey ?? null,
         fact.version,
         fact.schemaVersion,
         fact.metadataJson ?? null,
@@ -416,6 +419,70 @@ export class D1MemoryStore implements MemoryStore {
       .bind(id)
       .first<Record<string, unknown>>();
     return row ? rowToFact(row) : null;
+  }
+
+  async getActiveFactByStateKey(stateKey: string): Promise<FactRecord | null> {
+    const row = await this.db
+      .prepare(
+        "SELECT * FROM facts WHERE state_key = ? AND active = 1 AND archived = 0 ORDER BY updated_at DESC LIMIT 1"
+      )
+      .bind(stateKey)
+      .first<Record<string, unknown>>();
+    return row ? rowToFact(row) : null;
+  }
+
+  async listActiveProjectStates(limit = 20): Promise<FactRecord[]> {
+    const res = await this.db
+      .prepare(
+        "SELECT * FROM facts WHERE state_key LIKE 'project_state:%' AND active = 1 AND archived = 0 ORDER BY updated_at DESC LIMIT ?"
+      )
+      .bind(limit)
+      .all();
+    return ((res.results ?? []) as Record<string, unknown>[]).map(rowToFact);
+  }
+
+  async getHarnessCheckpoint(sessionKey: string): Promise<HarnessCheckpointRecord | null> {
+    const row = await this.db
+      .prepare("SELECT * FROM harness_checkpoints WHERE session_key = ? LIMIT 1")
+      .bind(sessionKey)
+      .first<Record<string, unknown>>();
+    if (!row) return null;
+    return {
+      sessionKey: String(row.session_key),
+      harness: String(row.harness),
+      workspace: String(row.workspace),
+      lastCheckpointAt: String(row.last_checkpoint_at),
+      lastTurnCount: Number(row.last_turn_count ?? 0),
+      lastDigestHash: String(row.last_digest_hash),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  async saveHarnessCheckpoint(cp: HarnessCheckpointRecord): Promise<void> {
+    const res = await this.db
+      .prepare(
+        `INSERT INTO harness_checkpoints
+         (session_key, harness, workspace, last_checkpoint_at, last_turn_count, last_digest_hash, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(session_key) DO UPDATE SET
+           harness = excluded.harness,
+           workspace = excluded.workspace,
+           last_checkpoint_at = excluded.last_checkpoint_at,
+           last_turn_count = excluded.last_turn_count,
+           last_digest_hash = excluded.last_digest_hash,
+           updated_at = excluded.updated_at`
+      )
+      .bind(
+        cp.sessionKey,
+        cp.harness,
+        cp.workspace,
+        cp.lastCheckpointAt,
+        cp.lastTurnCount,
+        cp.lastDigestHash,
+        cp.updatedAt
+      )
+      .run();
+    this.recordRowsWritten(res.meta);
   }
 
   async listActiveFacts(opts?: {
@@ -697,9 +764,9 @@ export class D1MemoryStore implements MemoryStore {
          (id, idempotency_key, space, fact, fact_norm, keywords_bi, epistemic_class,
           confidence, importance, privacy_tier, source_episode_id, evidence_quote,
           valid_from, valid_to, recorded_at, superseded_by, active, is_top, pinned_at,
-          archived, archived_at, archived_by, archive_reason, version,
+          archived, archived_at, archived_by, archive_reason, state_key, version,
           schema_version, metadata_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(idempotency_key) DO NOTHING`
       )
       .bind(
@@ -726,6 +793,7 @@ export class D1MemoryStore implements MemoryStore {
         newFact.archivedAt ?? null,
         newFact.archivedBy ?? null,
         newFact.archiveReason ?? null,
+        newFact.stateKey ?? null,
         newFact.version,
         newFact.schemaVersion,
         newFact.metadataJson ?? null,

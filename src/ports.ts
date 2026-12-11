@@ -68,6 +68,7 @@ export interface FactRecord {
   archivedAt?: string | null;
   archivedBy?: ArchiveActor | null;
   archiveReason?: string | null;
+  stateKey?: string | null;
   version: number;
   schemaVersion: number;
   metadataJson?: string | null;
@@ -102,6 +103,16 @@ export interface PendingDiffRecord {
   status: "pending" | "approved" | "rejected";
   createdAt: string;
   resolvedAt?: string | null;
+}
+
+export interface HarnessCheckpointRecord {
+  sessionKey: string;
+  harness: string;
+  workspace: string;
+  lastCheckpointAt: string;
+  lastTurnCount: number;
+  lastDigestHash: string;
+  updatedAt: string;
 }
 
 export interface RecallResult {
@@ -143,6 +154,10 @@ export interface MemoryStore {
 
   insertFact(fact: FactRecord): Promise<{ inserted: boolean }>;
   getFactById(id: string): Promise<FactRecord | null>;
+  getActiveFactByStateKey(stateKey: string): Promise<FactRecord | null>;
+  listActiveProjectStates(limit?: number): Promise<FactRecord[]>;
+  getHarnessCheckpoint(sessionKey: string): Promise<HarnessCheckpointRecord | null>;
+  saveHarnessCheckpoint(cp: HarnessCheckpointRecord): Promise<void>;
   listActiveFacts(opts?: {
     space?: string;
     includePrivate?: boolean;

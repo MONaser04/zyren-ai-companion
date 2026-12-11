@@ -101,9 +101,9 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
                                epistemic_class, confidence, importance, privacy_tier,
                                source_episode_id, evidence_quote, valid_from, valid_to,
                                recorded_at, superseded_by, active, is_top, pinned_at,
-                               archived, archived_at, archived_by, archive_reason,
+                               archived, archived_at, archived_by, archive_reason, state_key,
                                version, schema_version, metadata_json, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             ON CONFLICT(idempotency_key) DO NOTHING
                             """,
                             (
@@ -130,6 +130,7 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
                                 d.get("archivedAt", d.get("archived_at")),
                                 d.get("archivedBy", d.get("archived_by")),
                                 d.get("archiveReason", d.get("archive_reason")),
+                                d.get("stateKey", d.get("state_key")),
                                 int(d.get("version", 1)),
                                 int(d.get("schemaVersion", d.get("schema_version", 1))),
                                 d.get("metadataJson", d.get("metadata_json")),
@@ -142,7 +143,7 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
                             """
                             UPDATE facts
                             SET active = ?, is_top = ?, pinned_at = ?,
-                                archived = ?, archived_at = ?, archived_by = ?, archive_reason = ?,
+                                archived = ?, archived_at = ?, archived_by = ?, archive_reason = ?, state_key = ?,
                                 valid_to = ?, superseded_by = ?,
                                 version = ?, metadata_json = ?, updated_at = ?
                             WHERE id = ?
@@ -155,6 +156,7 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
                                 d.get("archivedAt", d.get("archived_at")),
                                 d.get("archivedBy", d.get("archived_by")),
                                 d.get("archiveReason", d.get("archive_reason")),
+                                d.get("stateKey", d.get("state_key")),
                                 d.get("validTo", d.get("valid_to")),
                                 d.get("supersededBy", d.get("superseded_by")),
                                 int(d.get("version", 1)),

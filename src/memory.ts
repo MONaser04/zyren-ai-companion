@@ -340,13 +340,28 @@ export async function regenerateLivingProfile(
   if (topRules.length > 0) {
     sections.push("## Pinned Top Rules (Always Active)");
     for (const tr of topRules) {
-      sections.push(`- [${tr.space}] ${tr.fact}`);
+      const concise = tr.fact.length > 240 ? tr.fact.slice(0, 237).trimEnd() + "..." : tr.fact;
+      sections.push(`- [${tr.space}] ${concise}`);
     }
     sections.push("");
   }
 
-  // Prioritize 'identity' / 'preferences' / 'general' first, then remaining spaces alphabetically
-  const priorityOrder = ["identity", "preferences", "goals", "general"];
+  // Always spotlight latest Bi-Temporal Active Project States (never starved by verbose identity facts!)
+  const projectStates = allActive
+    .filter((f) => typeof f.stateKey === "string" && f.stateKey.startsWith("project_state:"))
+    .slice(0, 8);
+  if (projectStates.length > 0) {
+    sections.push("## Active Project States (Latest Synced Snapshots)");
+    for (const ps of projectStates) {
+      const slug = ps.stateKey!.slice("project_state:".length);
+      const concise = ps.fact.length > 240 ? ps.fact.slice(0, 237).trimEnd() + "..." : ps.fact;
+      sections.push(`- [${slug} | ${ps.updatedAt.slice(0, 10)}] ${concise}`);
+    }
+    sections.push("");
+  }
+
+  // Fair Per-Space Budget: prioritize projects + identity + preferences + goals so NO space is starved or emitted empty!
+  const priorityOrder = ["identity", "projects", "preferences", "goals", "career", "general"];
   const spaces = Array.from(grouped.keys()).sort((a, b) => {
     const ia = priorityOrder.indexOf(a);
     const ib = priorityOrder.indexOf(b);
@@ -356,24 +371,32 @@ export async function regenerateLivingProfile(
     return a.localeCompare(b);
   });
 
-  const MAX_CHARS = 3800;
+  const MAX_CHARS = 4000;
+  const MAX_PER_SPACE_CHARS = 780;
   let totalLen = sections.join("\n").length;
 
   for (const space of spaces) {
-    const header = `## ${space}`;
-    if (totalLen + header.length + 4 > MAX_CHARS) break;
-    sections.push(header);
-    totalLen += header.length + 1;
+    const facts = (grouped.get(space) ?? [])
+      .filter((f) => !(typeof f.stateKey === "string" && f.stateKey.startsWith("project_state:")))
+      .slice(0, 6);
+    if (facts.length === 0) continue;
 
-    const facts = (grouped.get(space) ?? []).slice(0, 14);
+    const candidateLines: string[] = [];
+    let spaceChars = 0;
     for (const f of facts) {
-      const line = `- ${f.fact}`;
-      if (totalLen + line.length + 2 > MAX_CHARS) break;
-      sections.push(line);
-      totalLen += line.length + 1;
+      const concise = f.fact.length > 220 ? f.fact.slice(0, 217).trimEnd() + "..." : f.fact;
+      const line = `- ${concise}`;
+      if (candidateLines.length > 0 && spaceChars + line.length + 1 > MAX_PER_SPACE_CHARS) break;
+      if (totalLen + space.length + 6 + spaceChars + line.length + 2 > MAX_CHARS) break;
+      candidateLines.push(line);
+      spaceChars += line.length + 1;
     }
-    sections.push("");
-    totalLen += 1;
+
+    // NEVER emit an empty section header!
+    if (candidateLines.length === 0) continue;
+    const header = `## ${space}`;
+    sections.push(header, ...candidateLines, "");
+    totalLen += header.length + spaceChars + 2;
   }
 
   if (eligible.length === 0) {
@@ -634,14 +657,70 @@ export async function rememberFact(
     privacyTier?: PrivacyTier;
     sourceEpisodeId?: string | null;
     evidenceQuote?: string | null;
+    stateKey?: string | null;
     metadataJson?: string | null;
     nowIso?: string;
   }
-): Promise<{ fact: FactRecord; inserted: boolean; topCapped?: boolean }> {
+): Promise<{ fact: FactRecord; inserted: boolean; supersededId?: string; topCapped?: boolean }> {
   const nowIso = input.nowIso ?? new Date().toISOString();
   const cleanFact = input.fact.trim();
   const factNorm = normalizeCanonicalEnglish(cleanFact);
   const space = normalizeSpaceSlug(input.space);
+  const stateKey = input.stateKey?.trim() ? input.stateKey.trim().toLowerCase().slice(0, 96) : null;
+
+  // Bi-Temporal State Slot Succession: if `stateKey` already has an active snapshot, supersede it cleanly
+  // (Zero hard delete, full history preserved, ZERO active memory bloat!)
+  if (stateKey) {
+    const existing = await store.getActiveFactByStateKey(stateKey);
+    if (existing) {
+      if (existing.factNorm === factNorm) {
+        return { fact: existing, inserted: false };
+      }
+      const newId = generateUlid();
+      const idempotencyKey = await computeIdempotencyKey(factNorm, `state:${stateKey}:${existing.id}`);
+      const keepTop = existing.isTop === 1 || Boolean(input.isTop);
+      const nextRecord: FactRecord = {
+        id: newId,
+        idempotencyKey,
+        space,
+        fact: cleanFact,
+        factNorm,
+        keywordsBi: (input.keywords ?? "").trim() || factNorm.split(" ").slice(0, 8).join(" "),
+        epistemicClass: input.epistemicClass ?? "direct_user_claim",
+        confidence: input.confidence ?? 0.95,
+        importance: Math.max(4, input.importance ?? 4),
+        privacyTier: input.privacyTier ?? "assistant_safe",
+        sourceEpisodeId: input.sourceEpisodeId ?? null,
+        evidenceQuote: input.evidenceQuote ?? `State succession for ${stateKey}`,
+        validFrom: nowIso,
+        validTo: null,
+        recordedAt: nowIso,
+        supersededBy: null,
+        active: 1,
+        isTop: keepTop ? 1 : 0,
+        pinnedAt: keepTop ? nowIso : null,
+        archived: 0,
+        archivedAt: null,
+        archivedBy: null,
+        archiveReason: null,
+        stateKey,
+        version: existing.version + 1,
+        schemaVersion: 1,
+        metadataJson: input.metadataJson ?? JSON.stringify({ replaces: existing.id, stateKey }),
+        updatedAt: nowIso,
+      };
+      const { superseded } = await store.supersedeFact(existing.id, nextRecord, nowIso);
+      if (superseded && config.enableSemantic && semantic.isAvailable()) {
+        try {
+          await indexFactVector(store, semantic, nextRecord, nowIso);
+        } catch {
+          // Vector shard can catch up later
+        }
+      }
+      return { fact: nextRecord, inserted: superseded, supersededId: existing.id };
+    }
+  }
+
   const sourceEpisodeId = input.sourceEpisodeId ?? "direct";
   const idempotencyKey = await computeIdempotencyKey(factNorm, sourceEpisodeId);
 
@@ -679,6 +758,7 @@ export async function rememberFact(
     archivedAt: null,
     archivedBy: null,
     archiveReason: null,
+    stateKey,
     version: 1,
     schemaVersion: 1,
     metadataJson: input.metadataJson ?? null,

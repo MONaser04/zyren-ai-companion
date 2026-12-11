@@ -15,6 +15,11 @@ import {
 import { loadConfig, type CompanionEnv } from "../src/config";
 import { applyPendingDiffDecision, runConsolidationPass } from "../src/consolidate";
 import { decryptSettingsVault, SETTINGS_META_KEY } from "../src/crypto_vault";
+import {
+  buildHarnessContext,
+  processHarnessCheckpoint,
+  scrubSecrets,
+} from "../src/harness";
 import worker from "../src/index";
 import {
   executeChatTurn,
@@ -1189,5 +1194,176 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
     // At least 2 of the 4 facts MUST remain untouched & active!
     const stillActive = await store.listActiveFacts({ space: "goals", includePrivate: true });
     expect(stillActive.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("16. Universal Cross-IDE Harness Sync (Context Injection, Bi-Temporal Project State Succession, Secret Scrubbing & Fair-Budget Profile)", async () => {
+    const { db } = createRealSqliteD1();
+    const store = new D1MemoryStore(db);
+    const semantic = new ConceptSemanticEngine();
+    const config = loadConfig({ DB: db, ENABLE_SEMANTIC: "false" });
+    const env: CompanionEnv = {
+      DB: db,
+      COMPANION_BEARER_TOKEN: "tok-harness-sync-2026",
+    };
+    const authHeaders = {
+      Authorization: "Bearer tok-harness-sync-2026",
+      "Content-Type": "application/json",
+    };
+
+    // 1. Secret scrubber MUST strip API keys, GitHub PATs, and Bearer headers before storage/LLM
+    const fakeKey = "AIza" + "SyAbCdEfGhIjKlMnOpQrStUvWxYz1234";
+    const scrubbed = scrubSecrets(
+      `Use key ${fakeKey} and Authorization: Bearer supersecret999999`
+    );
+    expect(scrubbed).not.toContain("AIzaSy");
+    expect(scrubbed).not.toContain("supersecret999999");
+    expect(scrubbed).toContain("[REDACTED_KEY]");
+    expect(scrubbed).toContain("[REDACTED_TOKEN]");
+
+    // 2. Seed a Top Rule + verify MCP accepts `category` alias for `space`
+    await rememberFact(store, semantic, config, {
+      fact: "Always verify technical claims against official documentation.",
+      space: "preferences",
+      isTop: true,
+      nowIso: "2026-12-11T09:00:00.000Z",
+    });
+
+    const mcpAliasResp = await worker.fetch(
+      new Request("https://companion.example/mcp", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 99,
+          method: "tools/call",
+          params: {
+            name: "memory_remember",
+            arguments: {
+              fact: "Zyren AI Tutor uses an Interactive Study Board rather than a whiteboard.",
+              category: "projects",
+              importance: 4,
+            },
+          },
+        }),
+      }),
+      env,
+      mockCtx().ctx
+    );
+    const aliasJson = (await mcpAliasResp.json()) as { result: { content: Array<{ text: string }> } };
+    expect(JSON.parse(aliasJson.result.content[0].text).space).toBe("projects");
+
+    // 3. First Harness Checkpoint -> creates project_state:zyren-ai-tutor + milestone
+    let distillationCall = 0;
+    const distillStub = new StubChatProvider(() => {
+      distillationCall++;
+      if (distillationCall === 1) {
+        return JSON.stringify({
+          skip: false,
+          project_state: {
+            summary:
+              "Zyren AI Tutor v1 demo video co-edited live in Remotion Studio with bespoke thumbnails and Study Board branding.",
+            keywords: "zyren ai tutor remotion video study board",
+          },
+          milestones: [
+            {
+              fact: "User established Remotion Studio live browser co-editing workflow for Zyren AI Tutor launch video.",
+              space: "projects",
+              keywords: "zyren ai tutor remotion video workflow",
+              importance: 4,
+              is_top: false,
+            },
+          ],
+        });
+      }
+      return JSON.stringify({
+        skip: false,
+        project_state: {
+          summary:
+            "Zyren AI Tutor launch video exported with Google AI Studio voiceover and published alongside clean GitHub release.",
+          keywords: "zyren ai tutor launch video voiceover github release",
+        },
+        milestones: [],
+      });
+    });
+
+    const cp1 = await processHarnessCheckpoint(
+      store,
+      distillStub,
+      semantic,
+      config,
+      {
+        harness: "antigravity",
+        sessionId: "sess-tutor-1",
+        workspace: "D:\\PROJECTS\\zyren-ai-tutor",
+        turns: [
+          { role: "user", text: "Let's co-edit the Zyren AI Tutor video live in Remotion Studio." },
+          { role: "assistant", text: "Launched Remotion Studio live and updated Study Board scenes." },
+        ],
+      },
+      "2026-12-11T15:00:00.000Z"
+    );
+    expect(cp1.ok).toBe(true);
+    expect(cp1.projectStateUpdated).toBe(true);
+    expect(cp1.savedMilestones.length).toBe(1);
+
+    // 4. Duplicate digest or within cooldown MUST be skipped cleanly (0 wasted LLM calls!)
+    const cpDup = await processHarnessCheckpoint(
+      store,
+      distillStub,
+      semantic,
+      config,
+      {
+        harness: "antigravity",
+        sessionId: "sess-tutor-1",
+        workspace: "D:\\PROJECTS\\zyren-ai-tutor",
+        turns: [
+          { role: "user", text: "Let's co-edit the Zyren AI Tutor video live in Remotion Studio." },
+          { role: "assistant", text: "Launched Remotion Studio live and updated Study Board scenes." },
+        ],
+      },
+      "2026-12-11T15:02:00.000Z"
+    );
+    expect(cpDup.skipped).toBe(true);
+    expect(cpDup.reason).toBe("duplicate_digest");
+
+    // 5. Second Checkpoint after cooldown -> Bi-temporally SUPERSEDES previous project_state (ZERO bloat!)
+    const cp2 = await processHarnessCheckpoint(
+      store,
+      distillStub,
+      semantic,
+      config,
+      {
+        harness: "antigravity",
+        sessionId: "sess-tutor-1",
+        workspace: "D:\\PROJECTS\\zyren-ai-tutor",
+        turns: [
+          { role: "user", text: "Export final video with my AI Studio voiceover and push release." },
+          { role: "assistant", text: "Exported final MP4 and published clean GitHub release." },
+        ],
+      },
+      "2026-12-11T15:30:00.000Z"
+    );
+    expect(cp2.projectStateUpdated).toBe(true);
+    expect(cp2.supersededStateId).toBe(cp1.projectStateFactId);
+
+    // Exactly ONE active state snapshot exists for `zyren-ai-tutor`, while the old one stays safely in history!
+    const activeStates = await store.listActiveProjectStates(10);
+    expect(activeStates.filter((s) => s.stateKey === "project_state:zyren-ai-tutor").length).toBe(1);
+    expect(activeStates[0].fact).toContain("published alongside clean GitHub release");
+    const oldState = await store.getFactById(cp1.projectStateFactId!);
+    expect(oldState?.active).toBe(0);
+    expect(oldState?.supersededBy).toBe(cp2.projectStateFactId);
+
+    // 6. Universal Context Endpoint returns Top Rules + Active Project State + Fair-Budget Living Profile!
+    const ctxOut = await buildHarnessContext(store, semantic, config, {
+      harness: "opencode",
+      workspace: "D:\\PROJECTS\\zyren-ai-tutor",
+    });
+    expect(ctxOut.topRulesCount).toBe(1);
+    expect(ctxOut.hasProjectState).toBe(true);
+    expect(ctxOut.contextBlock).toContain("<top_rules");
+    expect(ctxOut.contextBlock).toContain("<active_project_state workspace=\"zyren-ai-tutor\"");
+    expect(ctxOut.contextBlock).toContain("## Active Project States (Latest Synced Snapshots)");
+    expect(ctxOut.contextBlock).toContain("## projects");
   });
 });
