@@ -3,7 +3,9 @@
  * - <0.2ms CPU, zero heavy MCP SDKs
  * - Secured via static `Authorization: Bearer <token>` (NO `/.well-known` OAuth discovery!)
  * - Plugs directly into Antigravity, OpenCode, Cursor, Gemini CLI, or any MCP client
- * - Exposes 3 coarse-grained tools: `memory_recall`, `memory_remember`, `memory_correct`
+ * - Exposes 7 Zero-Delete memory tools:
+ *   `memory_recall`, `memory_remember`, `memory_correct`,
+ *   `memory_pin_top`, `memory_unpin_top`, `memory_archive`, `memory_restore`
  */
 
 import { jsonResponse, verifyBearerAuth } from "./auth";
@@ -12,6 +14,7 @@ import {
   computeIdempotencyKey,
   generateUlid,
   indexFactVector,
+  MAX_TOP_RULES,
   normalizeCanonicalEnglish,
   normalizeSpaceSlug,
   recallMemories,
@@ -39,7 +42,7 @@ const MCP_TOOLS = [
   {
     name: "memory_recall",
     description:
-      "Recall the user's Living Profile Anchor and top relevant lifelong personal memories (canonical English facts via hybrid porter FTS5 + 1-bit semantic search). Call at the start of sessions or whenever personal context, preferences, goals, or past decisions matter.",
+      "Recall the user's always-active Pinned Top Rules, Living Profile Anchor, and top relevant lifelong personal memories (canonical English facts via hybrid porter FTS5 + 1-bit semantic search). Call at the start of sessions or whenever personal context, rules, preferences, goals, or past decisions matter. Set include_archived=true only when searching archived memories to restore.",
     inputSchema: {
       type: "object",
       properties: {
@@ -58,6 +61,12 @@ const MCP_TOOLS = [
           maximum: 20,
           default: 8,
         },
+        include_archived: {
+          type: "boolean",
+          description:
+            "When true, also returns matching archived facts so they can be inspected or restored via memory_restore.",
+          default: false,
+        },
       },
       required: ["query"],
     },
@@ -65,7 +74,7 @@ const MCP_TOOLS = [
   {
     name: "memory_remember",
     description:
-      "Persist a durable personal fact, decision, goal, preference, or milestone in clean canonical English into the user's real-time lifelong memory. Never store passwords, bank details, or private keys.",
+      "Persist a durable personal fact, decision, goal, preference, or milestone in clean canonical English into the user's real-time lifelong memory. Set is_top=true ONLY for strong enduring standing rules/boundaries ('never do X', 'always remember Y') that belong in Pinned Top Rules (NOT temporary one-off task instructions). Never store passwords, bank details, or private keys.",
     inputSchema: {
       type: "object",
       properties: {
@@ -93,6 +102,12 @@ const MCP_TOOLS = [
           maximum: 5,
           default: 3,
         },
+        is_top: {
+          type: "boolean",
+          description:
+            "Pin immediately as a Top Rule (always-in-context core memory anchor; max 25). Default false.",
+          default: false,
+        },
       },
       required: ["fact"],
     },
@@ -100,13 +115,13 @@ const MCP_TOOLS = [
   {
     name: "memory_correct",
     description:
-      "Bi-temporally supersede or deactivate an outdated/incorrect fact by its ID without erasing historical records.",
+      "Bi-temporally supersede an outdated/incorrect fact by its ID without erasing historical records (Zero-Delete policy). Preserves Top Rule status when updating a Top Rule. If deactivate_only=true, reversibly archives the fact instead of deleting.",
     inputSchema: {
       type: "object",
       properties: {
         old_fact_id: {
           type: "string",
-          description: "ULID of the existing active fact to supersede or deactivate.",
+          description: "ULID of the existing active fact to supersede or archive.",
         },
         new_fact: {
           type: "string",
@@ -127,6 +142,100 @@ const MCP_TOOLS = [
         },
       },
       required: ["old_fact_id"],
+    },
+  },
+  {
+    name: "memory_pin_top",
+    description:
+      "Promote an existing memory fact (by fact_id or query match) into Pinned Top Rules so it is ALWAYS injected at the top of context across all devices & IDEs regardless of age — OR create and pin a new Top Rule if 'fact' is provided. Use for enduring personal rules/boundaries, NOT temporary task instructions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        fact_id: {
+          type: "string",
+          description: "ULID of an existing active memory fact to promote to Top Rules.",
+        },
+        query: {
+          type: "string",
+          description:
+            "Optional search query to locate an existing active memory fact when fact_id is not known.",
+        },
+        fact: {
+          type: "string",
+          description:
+            "Optional new canonical English Top Rule to store and pin immediately if no existing fact matches.",
+        },
+        space: {
+          type: "string",
+          description: "Optional space slug when creating a new Top Rule (default: 'preferences').",
+        },
+        keywords: {
+          type: "string",
+          description: "Optional keywords when creating a new Top Rule.",
+        },
+      },
+    },
+  },
+  {
+    name: "memory_unpin_top",
+    description:
+      "Remove a fact from Pinned Top Rules back into normal searchable active memory. NEVER deletes or archives the memory — the fact remains 100% intact in normal memory.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        fact_id: {
+          type: "string",
+          description: "ULID of the Top Rule to demote back to normal memory.",
+        },
+        query: {
+          type: "string",
+          description:
+            "Optional query to find the matching Top Rule when fact_id is not known.",
+        },
+      },
+    },
+  },
+  {
+    name: "memory_archive",
+    description:
+      "Reversibly move an active memory fact into the Zero-Delete Archive (out of active recall, preserving full audit history and 1-click restore). Permanent deletion is strictly disabled across ŽYREN AI Companion.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        fact_id: {
+          type: "string",
+          description: "ULID of the active memory fact to archive.",
+        },
+        reason: {
+          type: "string",
+          description: "Short reason explaining why this fact was archived.",
+        },
+      },
+      required: ["fact_id"],
+    },
+  },
+  {
+    name: "memory_restore",
+    description:
+      "Restore a previously archived memory fact back into active memory (by fact_id or archive query), optionally re-pinning it to Top Rules.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        fact_id: {
+          type: "string",
+          description: "ULID of the archived memory fact to restore.",
+        },
+        query: {
+          type: "string",
+          description:
+            "Optional search query in the Archive when fact_id is not known.",
+        },
+        restore_top: {
+          type: "boolean",
+          description: "If true, also re-pin the restored fact into Top Rules.",
+          default: false,
+        },
+      },
     },
   },
 ];
@@ -233,8 +342,10 @@ export class McpChannelAdapter implements ChannelAdapter {
         if (!query) return rpcError(id, -32602, "Missing required argument: query");
         const space = args.space ? normalizeSpaceSlug(String(args.space)) : undefined;
         const limit = Math.max(1, Math.min(20, Number(args.limit ?? 8)));
+        const includeArchived = Boolean(args.include_archived);
 
-        const [profile, hits, spaces] = await Promise.all([
+        const [topRules, profile, hits, spaces, archivedHits] = await Promise.all([
+          this.store.listTopRules({ includePrivate: false, limit: MAX_TOP_RULES }),
           this.store.getProfile(),
           recallMemories(this.store, this.semantic, this.config, {
             query,
@@ -243,15 +354,26 @@ export class McpChannelAdapter implements ChannelAdapter {
             limit,
           }),
           this.store.listSpaces(),
+          includeArchived
+            ? this.store.listArchivedFacts({ query, space, limit: Math.min(limit, 15) })
+            : Promise.resolve([]),
         ]);
 
-        const payload = {
+        const payload: Record<string, unknown> = {
+          zero_delete_policy: true,
+          top_rules: topRules.map((t) => ({
+            id: t.id,
+            space: t.space,
+            fact: t.fact,
+            pinned_at: t.pinnedAt ?? t.validFrom,
+          })),
           living_profile: profile?.markdown ?? "",
           spaces,
           matches: hits.map((h) => ({
             id: h.fact.id,
             space: h.fact.space,
             fact: h.fact.fact,
+            is_top: h.fact.isTop === 1,
             epistemic_class: h.fact.epistemicClass,
             importance: h.fact.importance,
             valid_from: h.fact.validFrom,
@@ -259,6 +381,18 @@ export class McpChannelAdapter implements ChannelAdapter {
             score: Number(h.score.toFixed(4)),
           })),
         };
+        if (includeArchived) {
+          payload.archived_matches = archivedHits
+            .filter((f) => f.privacyTier !== "private_no_llm")
+            .map((f) => ({
+              id: f.id,
+              space: f.space,
+              fact: f.fact,
+              archived_at: f.archivedAt,
+              archived_by: f.archivedBy,
+              archive_reason: f.archiveReason,
+            }));
+        }
 
         return rpcResult(id, {
           content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
@@ -275,6 +409,7 @@ export class McpChannelAdapter implements ChannelAdapter {
         const keywords = args.keywords ? String(args.keywords) : undefined;
         const epistemicClass = (args.epistemic_class ?? "direct_user_claim") as EpistemicClass;
         const importance = Math.max(1, Math.min(5, Number(args.importance ?? 3)));
+        const isTop = Boolean(args.is_top);
 
         const epId = generateUlid();
         await this.store.insertEpisode({
@@ -289,17 +424,23 @@ export class McpChannelAdapter implements ChannelAdapter {
           updatedAt: nowIso,
         });
 
-        const { fact, inserted } = await rememberFact(this.store, this.semantic, this.config, {
-          fact: factText,
-          space,
-          keywords,
-          epistemicClass,
-          importance,
-          sourceEpisodeId: epId,
-          nowIso,
-        });
+        const { fact, inserted, topCapped } = await rememberFact(
+          this.store,
+          this.semantic,
+          this.config,
+          {
+            fact: factText,
+            space,
+            keywords,
+            epistemicClass,
+            importance,
+            isTop,
+            sourceEpisodeId: epId,
+            nowIso,
+          }
+        );
 
-        if (inserted && epistemicClass === "direct_user_claim" && importance >= 3) {
+        if (inserted && (fact.isTop === 1 || (epistemicClass === "direct_user_claim" && importance >= 3))) {
           await regenerateLivingProfile(this.store, nowIso);
         }
 
@@ -307,7 +448,14 @@ export class McpChannelAdapter implements ChannelAdapter {
           content: [
             {
               type: "text",
-              text: JSON.stringify({ inserted, id: fact.id, space: fact.space, fact: fact.fact }),
+              text: JSON.stringify({
+                inserted,
+                id: fact.id,
+                space: fact.space,
+                fact: fact.fact,
+                is_top: fact.isTop === 1,
+                top_capped: Boolean(topCapped),
+              }),
             },
           ],
           isError: false,
@@ -327,11 +475,20 @@ export class McpChannelAdapter implements ChannelAdapter {
         }
 
         if (args.deactivate_only === true || !args.new_fact) {
-          const ok = await this.store.deactivateFact(oldFactId, nowIso);
-          if (ok) await regenerateLivingProfile(this.store, nowIso);
+          const archived = await this.store.archiveFact(oldFactId, {
+            by: "mcp",
+            reason: "Archived via memory_correct",
+            nowIso,
+          });
+          if (archived) await regenerateLivingProfile(this.store, nowIso);
           return rpcResult(id, {
-            content: [{ type: "text", text: JSON.stringify({ ok, deactivated: oldFactId }) }],
-            isError: !ok,
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({ ok: Boolean(archived), archived: oldFactId, reversible: true }),
+              },
+            ],
+            isError: !archived,
           });
         }
 
@@ -340,6 +497,7 @@ export class McpChannelAdapter implements ChannelAdapter {
         const space = normalizeSpaceSlug(args.space ? String(args.space) : oldFact.space);
         const newId = generateUlid();
         const idempotencyKey = await computeIdempotencyKey(factNorm, `supersede:${oldFactId}`);
+        const keepTop = oldFact.isTop === 1;
 
         const newRecord: FactRecord = {
           id: newId,
@@ -361,6 +519,12 @@ export class McpChannelAdapter implements ChannelAdapter {
           recordedAt: nowIso,
           supersededBy: null,
           active: 1,
+          isTop: keepTop ? 1 : 0,
+          pinnedAt: keepTop ? nowIso : null,
+          archived: 0,
+          archivedAt: null,
+          archivedBy: null,
+          archiveReason: null,
           version: 1,
           schemaVersion: 1,
           metadataJson: JSON.stringify({ replaces: oldFactId }),
@@ -388,10 +552,251 @@ export class McpChannelAdapter implements ChannelAdapter {
                 old_fact_id: oldFactId,
                 new_fact_id: newId,
                 fact: newFactText,
+                is_top: keepTop,
               }),
             },
           ],
           isError: !superseded,
+        });
+      }
+
+      if (toolName === "memory_pin_top") {
+        const currentTops = await this.store.listTopRules({
+          includePrivate: true,
+          limit: MAX_TOP_RULES + 1,
+        });
+        if (currentTops.length >= MAX_TOP_RULES) {
+          return rpcResult(id, {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: false,
+                  error: `Top Rules limit (${MAX_TOP_RULES}) reached. Unpin an older Top Rule first.`,
+                }),
+              },
+            ],
+            isError: true,
+          });
+        }
+
+        let targetId = String(args.fact_id ?? "").trim();
+        const query = String(args.query ?? "").trim();
+        const newFactText = String(args.fact ?? "").trim();
+
+        if (!targetId && query) {
+          const matches = await recallMemories(this.store, this.semantic, this.config, {
+            query,
+            includePrivate: false,
+            limit: 3,
+          });
+          if (matches.length > 0) targetId = matches[0].fact.id;
+        }
+
+        if (targetId) {
+          const existing = await this.store.getFactById(targetId);
+          if (!existing || existing.privacyTier === "private_no_llm" || existing.archived === 1) {
+            return rpcResult(id, {
+              content: [
+                { type: "text", text: JSON.stringify({ ok: false, error: "Active fact not found." }) },
+              ],
+              isError: true,
+            });
+          }
+          const pinned = await this.store.setFactTopStatus(targetId, true, nowIso);
+          if (pinned) await regenerateLivingProfile(this.store, nowIso);
+          return rpcResult(id, {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: Boolean(pinned),
+                  id: pinned?.id ?? targetId,
+                  fact: pinned?.fact ?? existing.fact,
+                  is_top: true,
+                }),
+              },
+            ],
+            isError: !pinned,
+          });
+        }
+
+        if (newFactText.length >= 4) {
+          const space = normalizeSpaceSlug(args.space ? String(args.space) : "preferences");
+          const res = await rememberFact(this.store, this.semantic, this.config, {
+            fact: newFactText,
+            space,
+            keywords: args.keywords ? String(args.keywords) : undefined,
+            epistemicClass: "direct_user_claim",
+            importance: 5,
+            isTop: true,
+            nowIso,
+          });
+          await regenerateLivingProfile(this.store, nowIso);
+          return rpcResult(id, {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: true,
+                  created: res.inserted,
+                  id: res.fact.id,
+                  fact: res.fact.fact,
+                  is_top: res.fact.isTop === 1,
+                }),
+              },
+            ],
+            isError: false,
+          });
+        }
+
+        return rpcError(
+          id,
+          -32602,
+          "Provide 'fact_id', 'query', or a new canonical English 'fact' to pin to Top Rules."
+        );
+      }
+
+      if (toolName === "memory_unpin_top") {
+        let targetId = String(args.fact_id ?? "").trim();
+        const query = String(args.query ?? "").trim();
+
+        if (!targetId && query) {
+          const tops = await this.store.listTopRules({ includePrivate: false, limit: MAX_TOP_RULES });
+          const qLower = query.toLowerCase();
+          const tokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
+          let best: FactRecord | null = null;
+          let bestScore = 0;
+          for (const t of tops) {
+            const hay = `${t.factNorm} ${t.keywordsBi.toLowerCase()}`;
+            let score = hay.includes(qLower) ? 10 : 0;
+            for (const tok of tokens) {
+              if (hay.includes(tok)) score += 1;
+            }
+            if (score > bestScore) {
+              bestScore = score;
+              best = t;
+            }
+          }
+          if (best) targetId = best.id;
+        }
+
+        if (!targetId) {
+          return rpcError(id, -32602, "Provide 'fact_id' or matching 'query' to unpin from Top Rules.");
+        }
+
+        const existing = await this.store.getFactById(targetId);
+        if (!existing || existing.privacyTier === "private_no_llm") {
+          return rpcResult(id, {
+            content: [{ type: "text", text: JSON.stringify({ ok: false, error: "Fact not found." }) }],
+            isError: true,
+          });
+        }
+
+        const demoted = await this.store.setFactTopStatus(targetId, false, nowIso);
+        if (demoted) await regenerateLivingProfile(this.store, nowIso);
+        return rpcResult(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                ok: Boolean(demoted),
+                id: targetId,
+                fact: existing.fact,
+                is_top: false,
+                still_active_in_memory: true,
+              }),
+            },
+          ],
+          isError: !demoted,
+        });
+      }
+
+      if (toolName === "memory_archive") {
+        const factId = String(args.fact_id ?? "").trim();
+        if (!factId) return rpcError(id, -32602, "Missing required argument: fact_id");
+        const existing = await this.store.getFactById(factId);
+        if (!existing || existing.privacyTier === "private_no_llm") {
+          return rpcResult(id, {
+            content: [{ type: "text", text: JSON.stringify({ ok: false, error: "Fact not found." }) }],
+            isError: true,
+          });
+        }
+        const archived = await this.store.archiveFact(factId, {
+          by: "mcp",
+          reason: typeof args.reason === "string" ? args.reason : "Archived via MCP",
+          nowIso,
+        });
+        if (archived) await regenerateLivingProfile(this.store, nowIso);
+        return rpcResult(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                ok: Boolean(archived),
+                id: factId,
+                archived: true,
+                reversible: true,
+                note: "Moved to Zero-Delete Archive. Can be restored anytime via memory_restore.",
+              }),
+            },
+          ],
+          isError: !archived,
+        });
+      }
+
+      if (toolName === "memory_restore") {
+        let factId = String(args.fact_id ?? "").trim();
+        const query = String(args.query ?? "").trim();
+        const restoreTop = Boolean(args.restore_top);
+
+        if (!factId && query) {
+          const archivedHits = await this.store.listArchivedFacts({ query, limit: 5 });
+          const visible = archivedHits.find((f) => f.privacyTier !== "private_no_llm");
+          if (visible) factId = visible.id;
+        }
+        if (!factId) {
+          return rpcError(id, -32602, "Provide 'fact_id' or matching 'query' to restore from Archive.");
+        }
+
+        const existing = await this.store.getFactById(factId);
+        if (!existing || existing.privacyTier === "private_no_llm") {
+          return rpcResult(id, {
+            content: [
+              { type: "text", text: JSON.stringify({ ok: false, error: "Archived fact not found." }) },
+            ],
+            isError: true,
+          });
+        }
+
+        let allowTop = restoreTop;
+        if (allowTop) {
+          const currentTops = await this.store.listTopRules({
+            includePrivate: true,
+            limit: MAX_TOP_RULES + 1,
+          });
+          if (currentTops.length >= MAX_TOP_RULES) allowTop = false;
+        }
+
+        const restored = await this.store.restoreFact(factId, {
+          restoreTop: allowTop,
+          nowIso,
+        });
+        if (restored) await regenerateLivingProfile(this.store, nowIso);
+        return rpcResult(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                ok: Boolean(restored),
+                id: factId,
+                fact: restored?.fact ?? existing.fact,
+                active: true,
+                is_top: restored?.isTop === 1,
+              }),
+            },
+          ],
+          isError: !restored,
         });
       }
 

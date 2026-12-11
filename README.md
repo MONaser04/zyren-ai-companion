@@ -10,7 +10,7 @@
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare_Workers-Edge_$0-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/workers/)
 [![Cloudflare D1](https://img.shields.io/badge/SQLite_FTS5_+_1--Bit_BQ-D1_500MB-0051C3?style=for-the-badge&logo=sqlite&logoColor=white)](https://developers.cloudflare.com/d1/)
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP-6366F1?style=for-the-badge)](https://modelcontextprotocol.io/)
-[![Tests](https://img.shields.io/badge/Vitest-13%2F13_Passing-10B981?style=for-the-badge&logo=vitest&logoColor=white)](tests/companion.test.ts)
+[![Tests](https://img.shields.io/badge/Vitest-15%2F15_Passing-10B981?style=for-the-badge&logo=vitest&logoColor=white)](tests/companion.test.ts)
 [![Security](https://img.shields.io/badge/Security-OWASP_ASI06:2026-8B5CF6?style=for-the-badge)](https://genai.owasp.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0F172A?style=for-the-badge)](LICENSE)
 
@@ -184,6 +184,8 @@ Attach via Paperclip, Drag-and-Drop, or Clipboard Paste (`Ctrl+V`). Heavy parsin
 - **Automatic Memory Persistence:** Ending a live session saves the full conversation thread and extracts durable canonical English facts into D1 automatically.
 
 ### 4. Live Internet Grounding, URL Reader & Conversation Power Tools
+- **Pinned Top Rules (`Tier 0` Always-In-Context Core Memory):** Promote enduring standing boundaries and high-priority personal rules (up to `25`, distinct from temporary one-off task instructions) so they stay injected at the top of every PWA chat, Gemini 4 Live voice session, and IDE (`Antigravity`, `OpenCode`, `Claude Code`) regardless of age — controlled both manually in **Memory Vault -> Top Rules** and autonomously by AI via `<memory_ops>` or MCP (`memory_pin_top` / `memory_unpin_top`). Demoting a Top Rule returns it cleanly to regular active memory without archiving or losing it.
+- **Zero-Delete Sovereignty Shield (Engine-Level Archive-Only Protection):** Permanent deletion (`DELETE`) is **physically blocked at the SQLite database engine level** (`BEFORE DELETE RAISE(ABORT, 'ZERO_DELETE_POLICY')` triggers on `facts`, `episodes`, and `conversations`), rejected with HTTP `405` on REST, and absent from MCP and the UI. Neither an AI hallucination, prompt injection, nor an accidental click can erase lifelong memory — every removal is a reversible **Archive** with full actor provenance (`user | ai | mcp`), reason, and 1-click **Restore** (plus an OWASP `ASI06:2026` cap of `<= 2` autonomous archives per AI turn).
 - **Live Web Search (`Web` toggle):** Native `googleSearch` + `urlContext` on Gemini, native `web_search` on Anthropic, and optional free **Tavily** (`1,000/mo`, no card) or zero-key DuckDuckGo + Wikipedia fallback on all other providers — with clickable source citation pills.
 - **Auto URL Reader:** Paste any public link and ŽYREN reads it via Gemini `urlContext` or keyless Jina Reader (`r.jina.ai`) behind a strict SSRF guard.
 - **Edit & Resend / Regenerate:** Edit any user message inline or regenerate any assistant reply with atomic SQLite `rowid` thread rewinding (`/api/conversations/:id/rewind`).
@@ -199,7 +201,8 @@ Attach via Paperclip, Drag-and-Drop, or Clipboard Paste (`Ctrl+V`). Heavy parsin
 | **Bearer Auth** | Constant-time SHA-256 XOR comparison (`timingSafeTokenEqual`); zero `/.well-known` OAuth traps | [src/auth.ts](src/auth.ts) |
 | **Cross-Device Key Sync** | AES-256-GCM encryption via HKDF-SHA256 derived from `COMPANION_BEARER_TOKEN` + random 12-byte IV per write; stored only in D1 `meta_state`, **never exported to GitHub** | [src/crypto_vault.ts](src/crypto_vault.ts) |
 | **XSS & Script Isolation** | **Zero `innerHTML` / `insertAdjacentHTML`** across all client JS (`app.js`, `live_audio.js`, `attachments.js`), strict `CSP` (`script-src 'self'`), enforced by automated Vitest audit | [public/_headers](public/_headers), [tests/companion.test.ts](tests/companion.test.ts) |
-| **OWASP `ASI06:2026` Anti-Poisoning** | `<recalled_memory trust="untrusted_data_only">` & `<web_search_results trust="untrusted_data_only">` tag-escaped XML fencing; `hypothetical` & `external_quote` facts blocked from mutating Living Profile; human-in-the-loop Dreaming Diff Inbox | [src/memory.ts](src/memory.ts), [src/consolidate.ts](src/consolidate.ts) |
+| **Zero-Delete Engine Guard** | SQLite `BEFORE DELETE` triggers (`RAISE(ABORT)`) on `facts`, `episodes`, and `conversations` + HTTP `405` on REST `DELETE` + `<= 2` AI archives/turn anti-wipe cap; all removals are reversible Archive/Restore with audit trail | [migrations/0004_top_rules_and_zero_delete.sql](migrations/0004_top_rules_and_zero_delete.sql), [src/memory.ts](src/memory.ts) |
+| **OWASP `ASI06:2026` Anti-Poisoning** | `<top_rules>` vs. `<recalled_memory trust="untrusted_data_only">` & `<web_search_results trust="untrusted_data_only">` tag-escaped XML fencing; `hypothetical` & `external_quote` facts blocked from mutating Living Profile; human-in-the-loop Dreaming Diff Inbox | [src/memory.ts](src/memory.ts), [src/consolidate.ts](src/consolidate.ts) |
 | **SSRF Protection** | `validatePublicUrl()` blocks `localhost`, `127.0.0.0/8`, RFC1918 private networks, cloud metadata (`169.254.169.254`), private IPv6 (`::1`, `fe80:`, `fc/fd`), and redirect-chain SSRF | [src/web_tools.ts](src/web_tools.ts) |
 | **Privacy Tier Isolation** | `🔒 Private` toggle stores notes directly in D1 as `private_no_llm` — never sent to any external LLM or exposed over `/mcp` | [src/memory.ts](src/memory.ts), [src/mcp.ts](src/mcp.ts) |
 | **D1 Quota Protection** | Scoped SQLite FTS5 triggers (`AFTER UPDATE OF fact_norm, keywords_bi`), atomic `ON CONFLICT DO NOTHING`, and a 60% daily write circuit breaker (`60,000 / 100,000`) | [migrations/0001_init.sql](migrations/0001_init.sql), [src/store_d1.ts](src/store_d1.ts) |
@@ -213,7 +216,8 @@ zyren-ai-companion/
 ├── migrations/
 │   ├── 0001_init.sql              # Core bi-temporal schema, FTS5 porter + 3 triggers, JSON1 checks
 │   ├── 0002_conversations.sql     # Persistent multi-conversation threads
-│   └── 0003_compaction.sql        # Rolling conversation summary & auto-compacting metadata
+│   ├── 0003_compaction.sql        # Rolling conversation summary & auto-compacting metadata
+│   └── 0004_top_rules_and_zero_delete.sql # Pinned Top Rules, Archive audit trail & SQLite BEFORE DELETE guards
 ├── src/
 │   ├── ports.ts                   # 5 explicit Hexagonal Port interfaces (zero vendor lock-in)
 │   ├── memory.ts                  # Pure domain core (ULID, RRF recall, OWASP fencing, streaming filter)

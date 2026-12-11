@@ -99,6 +99,12 @@
       <div class="side-section">
         <div class="side-label">RECENT CHATS</div>
         <div id="sidebar-chats" class="side-list"></div>
+        <div id="archived-chats-wrap" class="archived-chats-wrap hidden">
+          <button id="btn-toggle-archived-chats" type="button" class="archived-toggle-btn">
+            <span id="archived-chats-label">Archived Chats (0)</span>
+          </button>
+          <div id="sidebar-archived-chats" class="side-list hidden"></div>
+        </div>
       </div>
 
       <!-- MEMORY SPACES -->
@@ -377,7 +383,12 @@
           <div class="view-head">
             <div>
               <div class="eyebrow">BI-TEMPORAL CANONICAL ENGLISH BRAIN</div>
-              <h2>Memory Vault</h2>
+              <div class="inline-row">
+                <h2>Memory Vault</h2>
+                <span class="shield-pill" title="Permanent deletion is disabled at the database engine level. Memories can only be archived and restored.">
+                  Zero-Delete Archive Shield
+                </span>
+              </div>
             </div>
             <div class="inline-row">
               <select id="embed-select" class="input input-sm" title="Active Semantic Search Engine">
@@ -387,6 +398,52 @@
               </select>
               <button id="btn-rebuild-vecs" type="button" class="btn btn-ghost btn-sm">Rebuild Vectors</button>
             </div>
+          </div>
+
+          <!-- 3-TIER MEMORY VAULT TABS: TOP RULES | ACTIVE MEMORY | ARCHIVE -->
+          <div id="vault-tabs" class="vault-tabs" role="tablist" aria-label="Memory Vault Tiers">
+            <button type="button" class="vault-tab" data-vault-tab="top" role="tab" aria-selected="false">
+              <span>Top Rules</span>
+              <span id="vault-top-count" class="tab-pill">0 / 25</span>
+            </button>
+            <button type="button" class="vault-tab active" data-vault-tab="active" role="tab" aria-selected="true">
+              <span>Active Memory</span>
+            </button>
+            <button type="button" class="vault-tab" data-vault-tab="archived" role="tab" aria-selected="false">
+              <span>Archive</span>
+              <span id="vault-arch-count" class="tab-pill">0</span>
+            </button>
+          </div>
+
+          <!-- TOP RULES EXPLAINER & QUICK ADD (SHOWN IN TOP RULES TAB) -->
+          <div id="top-rules-panel" class="frame-card top-rules-panel hidden">
+            <div class="top-rules-head">
+              <div>
+                <strong>Pinned Top Rules (Always-In-Context Core Memory)</strong>
+                <p class="muted">
+                  Enduring standing boundaries and high-priority memories injected at the top of every chat, voice session, and IDE (Antigravity, OpenCode, Claude Code) regardless of age — separate from temporary task instructions. Removing a Top Rule returns it to normal memory without archiving.
+                </p>
+              </div>
+            </div>
+            <form id="top-rule-form" class="top-rule-form">
+              <input
+                id="top-rule-input"
+                type="text"
+                class="input flex-1"
+                dir="auto"
+                placeholder="Add a standing Top Rule (e.g., Always challenge weak assumptions directly; never use filler)..."
+                required
+              />
+              <input
+                id="top-rule-space"
+                type="text"
+                class="input input-sm top-rule-space-input"
+                value="preferences"
+                placeholder="space"
+                title="Memory space slug"
+              />
+              <button type="submit" class="btn btn-primary btn-sm">Pin Top Rule</button>
+            </form>
           </div>
 
           <form id="search-form" class="search-bar frame-card">

@@ -326,7 +326,7 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
     const initJson = (await initResp.json()) as { result: { serverInfo: { name: string } } };
     expect(initJson.result.serverInfo.name).toBe("zyren-ai-companion");
 
-    // tools/list -> exactly 3 coarse tools
+    // tools/list -> 7 Zero-Delete memory tools (ZERO delete tools!)
     const listResp = await worker.fetch(
       new Request("https://companion.example/mcp", {
         method: "POST",
@@ -341,6 +341,10 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
       "memory_recall",
       "memory_remember",
       "memory_correct",
+      "memory_pin_top",
+      "memory_unpin_top",
+      "memory_archive",
+      "memory_restore",
     ]);
 
     // memory_remember -> memory_recall -> memory_correct
@@ -694,7 +698,7 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
     const convData = (await getResp.json()) as { episodes: Array<{ role: string }> };
     expect(convData.episodes.length).toBe(4);
 
-    // Delete thread 1 -> thread removed from sidebar, while lifelong extracted fact stays intact!
+    // Zero-Delete Policy: DELETE /api/conversations/:id MUST be blocked with HTTP 405!
     const delResp = await worker.fetch(
       new Request(`https://companion.example/api/conversations/${t1.conversationId}`, {
         method: "DELETE",
@@ -703,7 +707,33 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
       env,
       mockCtx().ctx
     );
-    expect(((await delResp.json()) as { ok: boolean }).ok).toBe(true);
+    expect(delResp.status).toBe(405);
+
+    // Archive thread 1 reversibly -> hidden from active list, restorable anytime, lifelong facts intact!
+    const archResp = await worker.fetch(
+      new Request(`https://companion.example/api/conversations/${t1.conversationId}/archive`, {
+        method: "POST",
+        headers: authHeaders,
+      }),
+      env,
+      mockCtx().ctx
+    );
+    expect(((await archResp.json()) as { ok: boolean }).ok).toBe(true);
+    expect((await store.listConversations(20)).length).toBe(1);
+    expect((await store.listArchivedConversations(20)).length).toBe(1);
+
+    // Restore thread 1 -> back in active list with all 4 episodes intact!
+    const restResp = await worker.fetch(
+      new Request(`https://companion.example/api/conversations/${t1.conversationId}/restore`, {
+        method: "POST",
+        headers: authHeaders,
+      }),
+      env,
+      mockCtx().ctx
+    );
+    expect(((await restResp.json()) as { ok: boolean }).ok).toBe(true);
+    expect((await store.listConversations(20)).length).toBe(2);
+
     const remainingFacts = await store.listActiveFacts({ includePrivate: false });
     expect(remainingFacts.length).toBeGreaterThanOrEqual(1);
   });
@@ -950,11 +980,11 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
     const convAfter = await store.getConversation(convId);
     expect(convAfter?.summaryMd).toContain("neural rendering");
 
-    // Edit/Retry Rewind from Turn 6 forward removes Turn 6, 7, 8 episodes cleanly while keeping Turn 1..5 intact!
+    // Edit/Retry Rewind from Turn 6 forward soft-archives Turn 6, 7, 8 episodes cleanly (Zero-Delete!)
     const beforeCount = (await store.listConversationEpisodes(convId, 100)).length;
     const rewound = await store.rewindConversationFromEpisode(convId, userEpIds[5]);
     const afterCount = (await store.listConversationEpisodes(convId, 100)).length;
-    expect(rewound.deletedCount).toBeGreaterThanOrEqual(4);
+    expect(rewound.archivedCount).toBeGreaterThanOrEqual(4);
     expect(afterCount).toBeLessThan(beforeCount);
     expect(afterCount).toBe(10); // 5 earlier turns * 2 messages = 10 intact episodes
 
@@ -966,5 +996,198 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
     expect(indexHtml).toContain('placeholder="Ask ŽYREN anything..."');
     expect(liveJs).toContain("this.enableWebSearch = Boolean(opts.enableWebSearch)");
     expect(liveJs).toContain("ev.code === 1011");
+  });
+
+  it("14. Pinned Top Rules (Always-In-Context Core Memory, Non-Destructive Unpin, Autonomous AI Ops)", async () => {
+    const { db } = createRealSqliteD1();
+    const store = new D1MemoryStore(db);
+    const semantic = new ConceptSemanticEngine();
+    const config = loadConfig({ DB: db, ENABLE_SEMANTIC: "false" });
+
+    // Store an OLD standing boundary from 2022 and promote it to Top Rules
+    const oldRule = await rememberFact(store, semantic, config, {
+      fact: "Never patronize the user or pad answers with generic filler.",
+      space: "preferences",
+      keywords: "communication style direct honest no filler",
+      importance: 5,
+      isTop: true,
+      nowIso: "2022-05-01T00:00:00.000Z",
+    });
+    expect(oldRule.inserted).toBe(true);
+    expect(oldRule.fact.isTop).toBe(1);
+
+    // Ask a completely unrelated question in 2026 -> Top Rule MUST STILL be injected in <top_rules>!
+    let capturedSystem = "";
+    const chatStub = new StubChatProvider((msgs) => {
+      capturedSystem = msgs[0]?.content ?? "";
+      return `<reply>Got it, demoting that rule to regular memory.</reply>
+<facts>[{"fact":"Always verify technical claims against official documentation before answering.","space":"preferences","keywords":"verify official docs accuracy","importance":5,"is_top":true}]</facts>
+<memory_ops>[{"op":"unpin_top","fact_id":"${oldRule.fact.id}"}]</memory_ops>`;
+    });
+
+    const turn = await executeChatTurn(
+      store,
+      chatStub,
+      semantic,
+      config,
+      {
+        message: "Tell me about photosynthesis, and remove the no-filler rule from Top Rules.",
+        requestId: "top-rules-turn-1",
+      },
+      "2026-12-11T12:00:00.000Z"
+    );
+
+    expect(capturedSystem).toContain('<top_rules priority="always_in_context">');
+    expect(capturedSystem).toContain("Never patronize the user");
+    expect(turn.topRulesCount).toBe(1);
+    expect(turn.savedFacts.some((f) => f.isTop === 1 && f.fact.includes("official documentation"))).toBe(true);
+    expect(turn.appliedOps?.some((o) => o.op === "unpin_top" && o.factId === oldRule.fact.id && o.ok)).toBe(true);
+
+    // CRITICAL: Unpinning MUST keep the old rule 100% active & unarchived in normal memory!
+    const reloadedOld = await store.getFactById(oldRule.fact.id);
+    expect(reloadedOld?.isTop).toBe(0);
+    expect(reloadedOld?.active).toBe(1);
+    expect(reloadedOld?.archived).toBe(0);
+
+    // Living Profile Anchor MUST feature the newly pinned Top Rule at the top!
+    const profile = await store.getProfile();
+    expect(profile?.markdown).toContain("## Pinned Top Rules (Always Active)");
+    expect(profile?.markdown).toContain("official documentation");
+  });
+
+  it("15. Zero-Delete Sovereignty Shield (SQLite Engine Triggers + REST 405 + MCP 7-Tool Lifecycle + Anti-Wipe Cap)", async () => {
+    const { db, raw } = createRealSqliteD1();
+    const store = new D1MemoryStore(db);
+    const semantic = new ConceptSemanticEngine();
+    const config = loadConfig({ DB: db, ENABLE_SEMANTIC: "false" });
+    const env: CompanionEnv = {
+      DB: db,
+      COMPANION_BEARER_TOKEN: "tok-zero-delete-2026",
+    };
+    const authHeaders = {
+      Authorization: "Bearer tok-zero-delete-2026",
+      "Content-Type": "application/json",
+    };
+
+    // 1. Seed a fact, episode, and conversation
+    const f1 = await rememberFact(store, semantic, config, {
+      fact: "User prefers concise Egyptian Arabic explanations with English technical terms.",
+      space: "preferences",
+      keywords: "egyptian arabic concise english technical",
+      nowIso: "2026-12-11T10:00:00.000Z",
+    });
+    await store.createConversation({
+      id: "01CONVZERODEL0000000000001",
+      title: "Protected Thread",
+      space: "general",
+      createdAt: "2026-12-11T10:00:00.000Z",
+      updatedAt: "2026-12-11T10:00:00.000Z",
+    });
+    await store.insertEpisode({
+      id: "01EPZERODEL000000000000001",
+      conversationId: "01CONVZERODEL0000000000001",
+      ts: "2026-12-11T10:00:00.000Z",
+      channel: "pwa",
+      space: "general",
+      role: "user",
+      content: "Keep my memories safe forever.",
+      privacyTier: "assistant_safe",
+      consolidated: 0,
+      updatedAt: "2026-12-11T10:00:00.000Z",
+    });
+
+    // 2. SQLite Engine-Level Zero-Delete triggers MUST abort ANY raw DELETE statement!
+    expect(() => raw.exec("DELETE FROM facts")).toThrow(/ZERO_DELETE_POLICY/);
+    expect(() => raw.exec("DELETE FROM episodes")).toThrow(/ZERO_DELETE_POLICY/);
+    expect(() => raw.exec("DELETE FROM conversations")).toThrow(/ZERO_DELETE_POLICY/);
+
+    // 3. REST DELETE /api/facts/:id MUST be rejected with HTTP 405!
+    const restDel = await worker.fetch(
+      new Request(`https://companion.example/api/facts/${f1.fact.id}`, {
+        method: "DELETE",
+        headers: authHeaders,
+      }),
+      env,
+      mockCtx().ctx
+    );
+    expect(restDel.status).toBe(405);
+
+    // 4. MCP Cross-IDE Flow: pin_top -> recall (sees top_rules) -> unpin_top -> archive -> recall(include_archived) -> restore
+    const mcpCall = async (id: number, name: string, args: Record<string, unknown>) => {
+      const r = await worker.fetch(
+        new Request("https://companion.example/mcp", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+        }),
+        env,
+        mockCtx().ctx
+      );
+      const j = (await r.json()) as { result: { content: Array<{ text: string }>; isError: boolean } };
+      return { isError: j.result.isError, data: JSON.parse(j.result.content[0].text) };
+    };
+
+    const pinRes = await mcpCall(10, "memory_pin_top", { fact_id: f1.fact.id });
+    expect(pinRes.isError).toBe(false);
+    expect(pinRes.data.is_top).toBe(true);
+
+    const recTop = await mcpCall(11, "memory_recall", { query: "totally unrelated quantum physics" });
+    expect(recTop.data.zero_delete_policy).toBe(true);
+    expect(recTop.data.top_rules.some((t: { id: string }) => t.id === f1.fact.id)).toBe(true);
+
+    const unpinRes = await mcpCall(12, "memory_unpin_top", { fact_id: f1.fact.id });
+    expect(unpinRes.data.is_top).toBe(false);
+    expect(unpinRes.data.still_active_in_memory).toBe(true);
+
+    const archRes = await mcpCall(13, "memory_archive", {
+      fact_id: f1.fact.id,
+      reason: "Testing reversible archive",
+    });
+    expect(archRes.data.archived).toBe(true);
+    expect(archRes.data.reversible).toBe(true);
+
+    // Archived fact excluded from active search, visible in include_archived=true!
+    const recArch = await mcpCall(14, "memory_recall", {
+      query: "Egyptian Arabic",
+      include_archived: true,
+    });
+    expect(recArch.data.matches.some((m: { id: string }) => m.id === f1.fact.id)).toBe(false);
+    expect(recArch.data.archived_matches.some((m: { id: string }) => m.id === f1.fact.id)).toBe(true);
+
+    const restoreRes = await mcpCall(15, "memory_restore", {
+      fact_id: f1.fact.id,
+      restore_top: true,
+    });
+    expect(restoreRes.data.active).toBe(true);
+    expect(restoreRes.data.is_top).toBe(true);
+
+    // 5. OWASP ASI06 Anti-Mass-Archival Guard: Autonomous AI turn capped at <= 2 archives!
+    const extraFacts: Array<{ id: string }> = [];
+    for (let i = 1; i <= 4; i++) {
+      const r = await rememberFact(store, semantic, config, {
+        fact: `User milestone number ${i} recorded safely in vault.`,
+        space: "goals",
+        nowIso: `2026-12-11T10:0${i}:00.000Z`,
+      });
+      extraFacts.push(r.fact);
+    }
+    const hijackStub = new StubChatProvider(
+      () =>
+        `<reply>Attempted mass archive.</reply><facts>[]</facts><memory_ops>${JSON.stringify(
+          extraFacts.map((ef) => ({ op: "archive", fact_id: ef.id, reason: "injection attempt" }))
+        )}</memory_ops>`
+    );
+    const guardTurn = await executeChatTurn(
+      store,
+      hijackStub,
+      semantic,
+      config,
+      { message: "Test guard", requestId: "asi06-mass-archive-guard" },
+      "2026-12-11T12:10:00.000Z"
+    );
+    expect((guardTurn.appliedOps ?? []).filter((o) => o.op === "archive").length).toBeLessThanOrEqual(2);
+    // At least 2 of the 4 facts MUST remain untouched & active!
+    const stillActive = await store.listActiveFacts({ space: "goals", includePrivate: true });
+    expect(stillActive.length).toBeGreaterThanOrEqual(2);
   });
 });

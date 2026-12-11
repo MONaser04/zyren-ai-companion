@@ -100,9 +100,10 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
                               (id, idempotency_key, space, fact, fact_norm, keywords_bi,
                                epistemic_class, confidence, importance, privacy_tier,
                                source_episode_id, evidence_quote, valid_from, valid_to,
-                               recorded_at, superseded_by, active, version, schema_version,
-                               metadata_json, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               recorded_at, superseded_by, active, is_top, pinned_at,
+                               archived, archived_at, archived_by, archive_reason,
+                               version, schema_version, metadata_json, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             ON CONFLICT(idempotency_key) DO NOTHING
                             """,
                             (
@@ -123,6 +124,12 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
                                 d.get("recordedAt", d.get("recorded_at")),
                                 d.get("supersededBy", d.get("superseded_by")),
                                 int(d.get("active", 1)),
+                                int(d.get("isTop", d.get("is_top", 0))),
+                                d.get("pinnedAt", d.get("pinned_at")),
+                                int(d.get("archived", 0)),
+                                d.get("archivedAt", d.get("archived_at")),
+                                d.get("archivedBy", d.get("archived_by")),
+                                d.get("archiveReason", d.get("archive_reason")),
                                 int(d.get("version", 1)),
                                 int(d.get("schemaVersion", d.get("schema_version", 1))),
                                 d.get("metadataJson", d.get("metadata_json")),
@@ -134,12 +141,20 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
                         conn.execute(
                             """
                             UPDATE facts
-                            SET active = ?, valid_to = ?, superseded_by = ?,
+                            SET active = ?, is_top = ?, pinned_at = ?,
+                                archived = ?, archived_at = ?, archived_by = ?, archive_reason = ?,
+                                valid_to = ?, superseded_by = ?,
                                 version = ?, metadata_json = ?, updated_at = ?
                             WHERE id = ?
                             """,
                             (
                                 int(d.get("active", 1)),
+                                int(d.get("isTop", d.get("is_top", 0))),
+                                d.get("pinnedAt", d.get("pinned_at")),
+                                int(d.get("archived", 0)),
+                                d.get("archivedAt", d.get("archived_at")),
+                                d.get("archivedBy", d.get("archived_by")),
+                                d.get("archiveReason", d.get("archive_reason")),
                                 d.get("validTo", d.get("valid_to")),
                                 d.get("supersededBy", d.get("superseded_by")),
                                 int(d.get("version", 1)),

@@ -1,7 +1,7 @@
 /**
  * ŽYREN AI Companion v1.0 — Pure-English, Icon-Driven Flagship 2026 Client (`public/app.js`)
  * - ZERO `innerHTML` anywhere (safe DOM Markdown renderer + pure `createElement`/`textContent`)
- * - Persistent Multi-Conversation History (reload, switch, delete threads in sidebar)
+ * - Persistent Multi-Conversation History (reload, switch, archive & restore threads — Zero-Delete!)
  * - Desktop + Mobile Collapsible Sidebar
  * - Inline Non-Blocking `gemini-4-live` Voice Dock inside Chat (talk live + type simultaneously!)
  * - `gemini-transcribe-live-1` streaming mic transcription
@@ -105,6 +105,12 @@
     settings: loadSettings(),
     providers: [],
     conversations: [],
+    archivedConversations: [],
+    showArchivedChats: false,
+    topRules: [],
+    maxTopRules: 25,
+    archivedFactCount: 0,
+    vaultTab: "active",
     activeConversationId: null,
     activeChatTranscript: [],
     mcpUrl: `${window.location.origin}/mcp`,
@@ -242,7 +248,7 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   }
 
-  function createTrashSvg() {
+  function createArchiveBoxSvg() {
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("fill", "none");
@@ -250,7 +256,14 @@
     svg.setAttribute("stroke-width", "2");
     svg.setAttribute("stroke-linecap", "round");
     svg.setAttribute("stroke-linejoin", "round");
-    for (const d of ["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"]) {
+    const rect = document.createElementNS(SVG_NS, "rect");
+    rect.setAttribute("x", "2");
+    rect.setAttribute("y", "4");
+    rect.setAttribute("width", "20");
+    rect.setAttribute("height", "5");
+    rect.setAttribute("rx", "1");
+    svg.appendChild(rect);
+    for (const d of ["M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9", "M10 13h4"]) {
       const p = document.createElementNS(SVG_NS, "path");
       p.setAttribute("d", d);
       svg.appendChild(p);
@@ -1064,20 +1077,20 @@
       btn.textContent = conv.title;
       btn.addEventListener("click", () => openConversation(conv.id));
 
-      const del = document.createElement("button");
-      del.type = "button";
-      del.className = "chat-hist-del";
-      del.title = "Delete chat thread (keeps lifelong memories intact)";
-      del.setAttribute("aria-label", "Delete conversation");
-      del.appendChild(createTrashSvg());
-      del.addEventListener("click", async (e) => {
+      const arch = document.createElement("button");
+      arch.type = "button";
+      arch.className = "chat-hist-del";
+      arch.title = "Archive chat thread (reversible; Zero-Delete protected)";
+      arch.setAttribute("aria-label", "Archive conversation");
+      arch.appendChild(createArchiveBoxSvg());
+      arch.addEventListener("click", async (e) => {
         e.stopPropagation();
-        if (!window.confirm(`Delete chat "${conv.title}"? (Extracted memories stay safe in Memory Vault)`)) {
+        if (!window.confirm(`Archive chat "${conv.title}"? (You can restore it anytime from Archived Chats)`)) {
           return;
         }
         try {
-          await apiFetch(`/api/conversations/${encodeURIComponent(conv.id)}`, {
-            method: "DELETE",
+          await apiFetch(`/api/conversations/${encodeURIComponent(conv.id)}/archive`, {
+            method: "POST",
           });
           if (state.activeConversationId === conv.id) {
             state.activeConversationId = null;
@@ -1085,14 +1098,65 @@
             el("welcome-hero").classList.remove("hidden");
           }
           await refreshBootstrap(false);
-          showToast("Chat thread removed.");
+          showToast("Chat archived (reversible).");
         } catch (err) {
           showToast(err.message);
         }
       });
 
       row.appendChild(btn);
-      row.appendChild(del);
+      row.appendChild(arch);
+      list.appendChild(row);
+    }
+
+    renderArchivedConversations();
+  }
+
+  function renderArchivedConversations() {
+    const wrap = el("archived-chats-wrap");
+    const label = el("archived-chats-label");
+    const list = el("sidebar-archived-chats");
+    const items = state.archivedConversations || [];
+    if (!wrap || !label || !list) return;
+
+    wrap.classList.toggle("hidden", items.length === 0);
+    label.textContent = `${state.showArchivedChats ? "Hide" : "Show"} Archived Chats (${items.length})`;
+    list.classList.toggle("hidden", !state.showArchivedChats || items.length === 0);
+    clearNode(list);
+
+    if (!state.showArchivedChats || items.length === 0) return;
+    for (const conv of items) {
+      const row = document.createElement("div");
+      row.className = "chat-hist-row";
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chat-hist-btn";
+      btn.setAttribute("dir", detectDominantDirection(conv.title));
+      btn.title = conv.title;
+      btn.textContent = conv.title;
+      btn.addEventListener("click", () => openConversation(conv.id));
+
+      const restoreBtn = document.createElement("button");
+      restoreBtn.type = "button";
+      restoreBtn.className = "chat-hist-restore";
+      restoreBtn.textContent = "Restore";
+      restoreBtn.title = "Restore chat back to active list";
+      restoreBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          await apiFetch(`/api/conversations/${encodeURIComponent(conv.id)}/restore`, {
+            method: "POST",
+          });
+          await refreshBootstrap(false);
+          showToast("Chat restored.");
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      row.appendChild(btn);
+      row.appendChild(restoreBtn);
       list.appendChild(row);
     }
   }
@@ -1570,26 +1634,65 @@
     }
   }
 
+  function syncVaultTabsUI() {
+    const tabs = document.querySelectorAll("#vault-tabs .vault-tab");
+    for (const tab of tabs) {
+      const isActive = tab.dataset.vaultTab === state.vaultTab;
+      tab.classList.toggle("active", isActive);
+      tab.setAttribute("aria-selected", isActive ? "true" : "false");
+    }
+    const topPanel = el("top-rules-panel");
+    if (topPanel) topPanel.classList.toggle("hidden", state.vaultTab !== "top");
+
+    const topCnt = el("vault-top-count");
+    if (topCnt) topCnt.textContent = `${state.topRules.length} / ${state.maxTopRules}`;
+    const archCnt = el("vault-arch-count");
+    if (archCnt) archCnt.textContent = String(state.archivedFactCount);
+  }
+
   function renderFacts(facts) {
     const list = el("facts-list");
     clearNode(list);
+    const isArchivedView = state.vaultTab === "archived";
+    const isTopView = state.vaultTab === "top";
+
     if (!facts || facts.length === 0) {
       const empty = document.createElement("div");
       empty.className = "frame-card item-card muted";
-      empty.textContent = "No matching memories yet.";
+      empty.textContent = isTopView
+        ? "No Top Rules pinned yet. Pin any active memory or add a standing Top Rule above."
+        : isArchivedView
+          ? "Archive is empty. Archived memories stay here forever and can be restored anytime."
+          : "No matching memories yet.";
       list.appendChild(empty);
       return;
     }
 
     for (const f of facts) {
+      const isTop = Number(f.isTop) === 1;
+      const isArchived = Number(f.archived) === 1 || isArchivedView;
       const card = document.createElement("div");
-      card.className = "frame-card item-card";
+      card.className = `frame-card item-card${isTop ? " top-rule-card" : ""}${isArchived ? " archived-card" : ""}`;
 
       const head = document.createElement("div");
       head.className = "item-head";
 
       const left = document.createElement("div");
       left.className = "inline-row";
+
+      if (isTop) {
+        const topBadge = document.createElement("span");
+        topBadge.className = "mini-badge top-badge";
+        topBadge.textContent = "TOP RULE";
+        left.appendChild(topBadge);
+      }
+      if (isArchived) {
+        const archBadge = document.createElement("span");
+        archBadge.className = "mini-badge arch-badge";
+        archBadge.textContent = "ARCHIVED";
+        left.appendChild(archBadge);
+      }
+
       const badge = document.createElement("span");
       badge.className = "mini-badge ok";
       badge.textContent = f.space;
@@ -1597,55 +1700,133 @@
 
       const meta = document.createElement("span");
       meta.className = "mono-muted";
-      const priv = f.privacyTier === "private_no_llm" ? " · PRIVATE" : "";
-      const src = Array.isArray(f.sources) ? ` · ${f.sources.join("+")}` : "";
-      meta.textContent = `${(f.validFrom || "").slice(0, 10)} · ${f.epistemicClass}${priv}${src}`;
+      if (isArchived) {
+        const by = f.archivedBy ? `by ${f.archivedBy}` : "archived";
+        const at = (f.archivedAt || f.updatedAt || "").slice(0, 10);
+        const reason = f.archiveReason ? ` · ${f.archiveReason}` : "";
+        meta.textContent = `${at} · ${by}${reason}`;
+      } else {
+        const priv = f.privacyTier === "private_no_llm" ? " · PRIVATE" : "";
+        const src = Array.isArray(f.sources) ? ` · ${f.sources.join("+")}` : "";
+        meta.textContent = `${(f.validFrom || "").slice(0, 10)} · ${f.epistemicClass}${priv}${src}`;
+      }
       left.appendChild(meta);
 
       const actions = document.createElement("div");
       actions.className = "inline-row";
 
-      const editBtn = document.createElement("button");
-      editBtn.type = "button";
-      editBtn.className = "btn btn-ghost btn-xs";
-      editBtn.textContent = "Update";
-      editBtn.addEventListener("click", async () => {
-        const updated = window.prompt("Updated canonical English fact:", f.fact);
-        if (!updated || updated.trim() === f.fact) return;
-        try {
-          await apiFetch("/api/facts/correct", {
-            method: "POST",
-            body: JSON.stringify({ oldFactId: f.id, newFact: updated.trim() }),
-          });
-          showToast("Fact superseded bi-temporally.");
-          await loadFacts();
-          await refreshBootstrap(false);
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
+      if (isArchived) {
+        const restoreBtn = document.createElement("button");
+        restoreBtn.type = "button";
+        restoreBtn.className = "btn btn-primary btn-xs";
+        restoreBtn.textContent = "Restore";
+        restoreBtn.title = "Restore back into active memory";
+        restoreBtn.addEventListener("click", async () => {
+          try {
+            await apiFetch(`/api/facts/${encodeURIComponent(f.id)}/restore`, {
+              method: "POST",
+              body: JSON.stringify({ restoreTop: false }),
+            });
+            showToast("Memory restored to Active Memory.");
+            await refreshBootstrap(false);
+            await loadFacts();
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
 
-      const archBtn = document.createElement("button");
-      archBtn.type = "button";
-      archBtn.className = "btn btn-danger btn-xs";
-      archBtn.textContent = "Archive";
-      archBtn.addEventListener("click", async () => {
-        if (!window.confirm("Archive this fact from active recall?")) return;
-        try {
-          await apiFetch("/api/facts/correct", {
-            method: "POST",
-            body: JSON.stringify({ oldFactId: f.id, deactivateOnly: true }),
-          });
-          showToast("Fact archived.");
-          await loadFacts();
-          await refreshBootstrap(false);
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
+        const restoreTopBtn = document.createElement("button");
+        restoreTopBtn.type = "button";
+        restoreTopBtn.className = "btn btn-ghost btn-xs btn-top-pin";
+        restoreTopBtn.textContent = "Restore as Top Rule";
+        restoreTopBtn.title = "Restore directly into Pinned Top Rules";
+        restoreTopBtn.addEventListener("click", async () => {
+          try {
+            await apiFetch(`/api/facts/${encodeURIComponent(f.id)}/restore`, {
+              method: "POST",
+              body: JSON.stringify({ restoreTop: true }),
+            });
+            showToast("Memory restored and pinned to Top Rules.");
+            await refreshBootstrap(false);
+            await loadFacts();
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
 
-      actions.appendChild(editBtn);
-      actions.appendChild(archBtn);
+        actions.appendChild(restoreBtn);
+        actions.appendChild(restoreTopBtn);
+      } else {
+        const topBtn = document.createElement("button");
+        topBtn.type = "button";
+        topBtn.className = `btn btn-ghost btn-xs${isTop ? " btn-top-pin" : ""}`;
+        topBtn.textContent = isTop ? "Remove from Top" : "Pin to Top";
+        topBtn.title = isTop
+          ? "Demote back to normal active memory (never archives or deletes)"
+          : "Promote to Top Rules (always injected across all chats, voice & IDEs)";
+        topBtn.addEventListener("click", async () => {
+          try {
+            const endpoint = isTop
+              ? `/api/facts/${encodeURIComponent(f.id)}/unpin`
+              : `/api/facts/${encodeURIComponent(f.id)}/pin`;
+            await apiFetch(endpoint, { method: "POST" });
+            showToast(
+              isTop
+                ? "Removed from Top Rules (kept intact in Active Memory)."
+                : "Pinned to Top Rules."
+            );
+            await refreshBootstrap(false);
+            await loadFacts();
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "btn btn-ghost btn-xs";
+        editBtn.textContent = "Update";
+        editBtn.addEventListener("click", async () => {
+          const updated = window.prompt("Updated canonical English fact:", f.fact);
+          if (!updated || updated.trim() === f.fact) return;
+          try {
+            await apiFetch("/api/facts/correct", {
+              method: "POST",
+              body: JSON.stringify({ oldFactId: f.id, newFact: updated.trim() }),
+            });
+            showToast("Fact superseded bi-temporally.");
+            await refreshBootstrap(false);
+            await loadFacts();
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+
+        const archBtn = document.createElement("button");
+        archBtn.type = "button";
+        archBtn.className = "btn btn-ghost btn-xs";
+        archBtn.textContent = "Archive";
+        archBtn.title = "Move to Zero-Delete Archive (reversible anytime)";
+        archBtn.addEventListener("click", async () => {
+          if (!window.confirm("Move this memory to the Archive? (Permanent deletion is disabled; you can restore it anytime)")) return;
+          try {
+            await apiFetch(`/api/facts/${encodeURIComponent(f.id)}/archive`, {
+              method: "POST",
+              body: JSON.stringify({ reason: "Archived via Memory Vault" }),
+            });
+            showToast("Memory moved to Archive (reversible).");
+            await refreshBootstrap(false);
+            await loadFacts();
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+
+        actions.appendChild(topBtn);
+        actions.appendChild(editBtn);
+        actions.appendChild(archBtn);
+      }
+
       head.appendChild(left);
       head.appendChild(actions);
 
@@ -1740,8 +1921,10 @@
   }
 
   async function loadFacts() {
+    syncVaultTabsUI();
     const q = el("memory-search-input").value.trim();
     const params = new URLSearchParams();
+    params.set("view", state.vaultTab || "active");
     if (q) params.set("q", q);
     if (state.activeSpace) params.set("space", state.activeSpace);
     params.set("embed_engine", el("embed-select").value);
@@ -1773,6 +1956,10 @@
     }
     state.providers = data.providers || [];
     state.conversations = data.conversations || [];
+    state.archivedConversations = data.archivedConversations || [];
+    state.topRules = data.topRules || [];
+    state.maxTopRules = Number(data.maxTopRules || 25);
+    state.archivedFactCount = Number(data.archivedFactCount || 0);
     if (data.mcpUrl) state.mcpUrl = data.mcpUrl;
     if (renderChat && data.activeConversationId) {
       state.activeConversationId = data.activeConversationId;
@@ -1782,6 +1969,7 @@
       state.settings.embedEngine || data.semantic?.activeEngine || "cloudflare_bge_m3";
 
     syncModelPopoverUI();
+    syncVaultTabsUI();
     hydrateSettingsForm();
     renderMcpConnectSnippets();
     renderConversations();
@@ -2774,7 +2962,58 @@
       }
     });
 
-    // Memories / Profile / Diffs / Sync
+    // Memories / Top Rules / Archive / Profile / Diffs / Sync
+    for (const tab of document.querySelectorAll("#vault-tabs .vault-tab")) {
+      tab.addEventListener("click", () => {
+        state.vaultTab = tab.dataset.vaultTab || "active";
+        syncVaultTabsUI();
+        loadFacts().catch((err) => showToast(err.message));
+      });
+    }
+
+    const topRuleForm = el("top-rule-form");
+    if (topRuleForm) {
+      topRuleForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const input = el("top-rule-input");
+        const spaceInput = el("top-rule-space");
+        const fact = input.value.trim();
+        if (fact.length < 4) {
+          showToast("Enter at least 4 characters for a Top Rule.");
+          return;
+        }
+        try {
+          const res = await apiFetch("/api/facts", {
+            method: "POST",
+            body: JSON.stringify({
+              fact,
+              space: spaceInput.value.trim() || "preferences",
+              importance: 5,
+              isTop: true,
+            }),
+          });
+          input.value = "";
+          showToast(
+            res.topCapped
+              ? `Saved to Active Memory (Top Rules limit of ${state.maxTopRules} reached).`
+              : "Pinned new Top Rule."
+          );
+          await refreshBootstrap(false);
+          await loadFacts();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    }
+
+    const toggleArchivedBtn = el("btn-toggle-archived-chats");
+    if (toggleArchivedBtn) {
+      toggleArchivedBtn.addEventListener("click", () => {
+        state.showArchivedChats = !state.showArchivedChats;
+        renderArchivedConversations();
+      });
+    }
+
     el("search-form").addEventListener("submit", (e) => {
       e.preventDefault();
       loadFacts().catch((err) => showToast(err.message));

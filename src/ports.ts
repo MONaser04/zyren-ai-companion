@@ -20,6 +20,8 @@ export interface ConversationRecord {
   summaryMd?: string;
   compactedUpToTs?: string | null;
   compactedCount?: number;
+  archived?: number;
+  archivedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -34,9 +36,13 @@ export interface EpisodeRecord {
   content: string;
   privacyTier: PrivacyTier;
   consolidated: number;
+  archived?: number;
+  archivedAt?: string | null;
   metadataJson?: string | null;
   updatedAt: string;
 }
+
+export type ArchiveActor = "user" | "ai" | "mcp";
 
 export interface FactRecord {
   id: string;
@@ -56,6 +62,12 @@ export interface FactRecord {
   recordedAt: string;
   supersededBy?: string | null;
   active: number;
+  isTop?: number;
+  pinnedAt?: string | null;
+  archived?: number;
+  archivedAt?: string | null;
+  archivedBy?: ArchiveActor | null;
+  archiveReason?: string | null;
   version: number;
   schemaVersion: number;
   metadataJson?: string | null;
@@ -103,7 +115,8 @@ export interface MemoryStore {
   claimRequest(requestId: string, nowIso: string): Promise<boolean>;
 
   createConversation(conv: ConversationRecord): Promise<void>;
-  listConversations(limit?: number): Promise<ConversationRecord[]>;
+  listConversations(limit?: number, includeArchived?: boolean): Promise<ConversationRecord[]>;
+  listArchivedConversations(limit?: number): Promise<ConversationRecord[]>;
   getConversation(id: string): Promise<ConversationRecord | null>;
   updateConversation(id: string, fields: { title?: string; updatedAt: string }): Promise<void>;
   updateConversationCompaction(
@@ -115,9 +128,11 @@ export interface MemoryStore {
   ): Promise<void>;
   rewindConversationFromEpisode(
     conversationId: string,
-    episodeId: string
-  ): Promise<{ deletedCount: number }>;
-  deleteConversation(id: string): Promise<boolean>;
+    episodeId: string,
+    nowIso?: string
+  ): Promise<{ archivedCount: number }>;
+  archiveConversation(id: string, nowIso: string): Promise<boolean>;
+  restoreConversation(id: string, nowIso: string): Promise<boolean>;
 
   insertEpisode(ep: EpisodeRecord): Promise<void>;
   listRecentEpisodes(limit: number, space?: string, includePrivate?: boolean): Promise<EpisodeRecord[]>;
@@ -133,6 +148,26 @@ export interface MemoryStore {
     includePrivate?: boolean;
     limit?: number;
   }): Promise<FactRecord[]>;
+  listTopRules(opts?: { includePrivate?: boolean; limit?: number }): Promise<FactRecord[]>;
+  listArchivedFacts(opts?: {
+    query?: string;
+    space?: string;
+    limit?: number;
+  }): Promise<FactRecord[]>;
+  countArchivedFacts(): Promise<number>;
+  setFactTopStatus(
+    factId: string,
+    isTop: boolean,
+    nowIso: string
+  ): Promise<FactRecord | null>;
+  archiveFact(
+    factId: string,
+    opts: { by: ArchiveActor; reason?: string; nowIso: string }
+  ): Promise<FactRecord | null>;
+  restoreFact(
+    factId: string,
+    opts: { restoreTop?: boolean; nowIso: string }
+  ): Promise<FactRecord | null>;
   listFactsSince(sinceIso: string, limit: number): Promise<FactRecord[]>;
   searchFactsFts(
     query: string,

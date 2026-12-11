@@ -5,6 +5,7 @@
  */
 
 import type {
+  ArchiveActor,
   ConversationRecord,
   EpisodeRecord,
   FactRecord,
@@ -49,6 +50,8 @@ function rowToConversation(r: Record<string, unknown>): ConversationRecord {
     summaryMd: typeof r.summary_md === "string" ? r.summary_md : "",
     compactedUpToTs: r.compacted_up_to_ts == null ? null : String(r.compacted_up_to_ts),
     compactedCount: Number(r.compacted_count ?? 0),
+    archived: Number(r.archived ?? 0),
+    archivedAt: r.archived_at == null ? null : String(r.archived_at),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -65,6 +68,8 @@ function rowToEpisode(r: Record<string, unknown>): EpisodeRecord {
     content: String(r.content),
     privacyTier: String(r.privacy_tier) as EpisodeRecord["privacyTier"],
     consolidated: Number(r.consolidated ?? 0),
+    archived: Number(r.archived ?? 0),
+    archivedAt: r.archived_at == null ? null : String(r.archived_at),
     metadataJson: r.metadata_json == null ? null : String(r.metadata_json),
     updatedAt: String(r.updated_at),
   };
@@ -89,6 +94,12 @@ function rowToFact(r: Record<string, unknown>): FactRecord {
     recordedAt: String(r.recorded_at),
     supersededBy: r.superseded_by == null ? null : String(r.superseded_by),
     active: Number(r.active ?? 1),
+    isTop: Number(r.is_top ?? 0),
+    pinnedAt: r.pinned_at == null ? null : String(r.pinned_at),
+    archived: Number(r.archived ?? 0),
+    archivedAt: r.archived_at == null ? null : String(r.archived_at),
+    archivedBy: (r.archived_by == null ? null : String(r.archived_by)) as ArchiveActor | null,
+    archiveReason: r.archive_reason == null ? null : String(r.archive_reason),
     version: Number(r.version ?? 1),
     schemaVersion: Number(r.schema_version ?? 1),
     metadataJson: r.metadata_json == null ? null : String(r.metadata_json),
@@ -156,9 +167,17 @@ export class D1MemoryStore implements MemoryStore {
     this.recordRowsWritten(res.meta);
   }
 
-  async listConversations(limit = 50): Promise<ConversationRecord[]> {
+  async listConversations(limit = 50, includeArchived = false): Promise<ConversationRecord[]> {
+    const sql = includeArchived
+      ? "SELECT * FROM conversations ORDER BY updated_at DESC LIMIT ?"
+      : "SELECT * FROM conversations WHERE archived = 0 ORDER BY updated_at DESC LIMIT ?";
+    const res = await this.db.prepare(sql).bind(limit).all();
+    return ((res.results ?? []) as Record<string, unknown>[]).map(rowToConversation);
+  }
+
+  async listArchivedConversations(limit = 50): Promise<ConversationRecord[]> {
     const res = await this.db
-      .prepare("SELECT * FROM conversations ORDER BY updated_at DESC LIMIT ?")
+      .prepare("SELECT * FROM conversations WHERE archived = 1 ORDER BY archived_at DESC, updated_at DESC LIMIT ?")
       .bind(limit)
       .all();
     return ((res.results ?? []) as Record<string, unknown>[]).map(rowToConversation);
@@ -211,33 +230,47 @@ export class D1MemoryStore implements MemoryStore {
 
   async rewindConversationFromEpisode(
     conversationId: string,
-    episodeId: string
-  ): Promise<{ deletedCount: number }> {
+    episodeId: string,
+    nowIso = new Date().toISOString()
+  ): Promise<{ archivedCount: number }> {
     const target = await this.db
-      .prepare("SELECT rowid FROM episodes WHERE id = ? AND conversation_id = ? LIMIT 1")
+      .prepare("SELECT rowid FROM episodes WHERE id = ? AND conversation_id = ? AND archived = 0 LIMIT 1")
       .bind(episodeId, conversationId)
       .first<{ rowid: number }>();
-    if (!target || typeof target.rowid !== "number") return { deletedCount: 0 };
+    if (!target || typeof target.rowid !== "number") return { archivedCount: 0 };
 
-    // SQLite rowid is strictly monotonic by insertion order -> immune to clock skew!
+    // Zero-Delete Policy: soft-archive rewound turns instead of hard DELETE!
     const res = await this.db
-      .prepare("DELETE FROM episodes WHERE conversation_id = ? AND rowid >= ?")
-      .bind(conversationId, target.rowid)
+      .prepare(
+        "UPDATE episodes SET archived = 1, archived_at = ?, updated_at = ? WHERE conversation_id = ? AND rowid >= ? AND archived = 0"
+      )
+      .bind(nowIso, nowIso, conversationId, target.rowid)
       .run();
     this.recordRowsWritten(res.meta);
-    return { deletedCount: Number(res.meta?.changes ?? 0) };
+    return { archivedCount: Number(res.meta?.changes ?? 0) };
   }
 
-  async deleteConversation(id: string): Promise<boolean> {
-    // Keep extracted lifelong facts intact; remove thread listing and detach episodes cleanly
-    const [delConv] = await this.db.batch([
-      this.db.prepare("DELETE FROM conversations WHERE id = ?").bind(id),
-      this.db
-        .prepare("UPDATE episodes SET conversation_id = NULL WHERE conversation_id = ?")
-        .bind(id),
-    ]);
-    this.recordRowsWritten(delConv.meta);
-    return Number(delConv.meta?.changes ?? 0) >= 1;
+  async archiveConversation(id: string, nowIso: string): Promise<boolean> {
+    // Zero-Delete Policy: archive thread reversibly while keeping all episodes & memories intact
+    const res = await this.db
+      .prepare(
+        "UPDATE conversations SET archived = 1, archived_at = ?, updated_at = ? WHERE id = ? AND archived = 0"
+      )
+      .bind(nowIso, nowIso, id)
+      .run();
+    this.recordRowsWritten(res.meta);
+    return Number(res.meta?.changes ?? 0) >= 1;
+  }
+
+  async restoreConversation(id: string, nowIso: string): Promise<boolean> {
+    const res = await this.db
+      .prepare(
+        "UPDATE conversations SET archived = 0, archived_at = NULL, updated_at = ? WHERE id = ? AND archived = 1"
+      )
+      .bind(nowIso, id)
+      .run();
+    this.recordRowsWritten(res.meta);
+    return Number(res.meta?.changes ?? 0) >= 1;
   }
 
   async insertEpisode(ep: EpisodeRecord): Promise<void> {
@@ -271,7 +304,7 @@ export class D1MemoryStore implements MemoryStore {
   ): Promise<EpisodeRecord[]> {
     const res = await this.db
       .prepare(
-        "SELECT * FROM episodes WHERE conversation_id = ? ORDER BY ts ASC LIMIT ?"
+        "SELECT * FROM episodes WHERE conversation_id = ? AND archived = 0 ORDER BY ts ASC LIMIT ?"
       )
       .bind(conversationId, limit)
       .all();
@@ -283,7 +316,7 @@ export class D1MemoryStore implements MemoryStore {
     space?: string,
     includePrivate = false
   ): Promise<EpisodeRecord[]> {
-    const clauses: string[] = [];
+    const clauses: string[] = ["archived = 0"];
     const params: unknown[] = [];
     if (space) {
       clauses.push("space = ?");
@@ -292,7 +325,7 @@ export class D1MemoryStore implements MemoryStore {
     if (!includePrivate) {
       clauses.push("privacy_tier = 'assistant_safe'");
     }
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const where = `WHERE ${clauses.join(" AND ")}`;
     params.push(limit);
 
     const res = await this.db
@@ -305,7 +338,7 @@ export class D1MemoryStore implements MemoryStore {
   async listUnconsolidatedEpisodes(limit: number): Promise<EpisodeRecord[]> {
     const res = await this.db
       .prepare(
-        "SELECT * FROM episodes WHERE consolidated = 0 AND privacy_tier = 'assistant_safe' ORDER BY ts ASC LIMIT ?"
+        "SELECT * FROM episodes WHERE consolidated = 0 AND archived = 0 AND privacy_tier = 'assistant_safe' ORDER BY ts ASC LIMIT ?"
       )
       .bind(limit)
       .all();
@@ -337,9 +370,10 @@ export class D1MemoryStore implements MemoryStore {
         `INSERT INTO facts
          (id, idempotency_key, space, fact, fact_norm, keywords_bi, epistemic_class,
           confidence, importance, privacy_tier, source_episode_id, evidence_quote,
-          valid_from, valid_to, recorded_at, superseded_by, active, version,
+          valid_from, valid_to, recorded_at, superseded_by, active, is_top, pinned_at,
+          archived, archived_at, archived_by, archive_reason, version,
           schema_version, metadata_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(idempotency_key) DO NOTHING`
       )
       .bind(
@@ -360,6 +394,12 @@ export class D1MemoryStore implements MemoryStore {
         fact.recordedAt,
         fact.supersededBy ?? null,
         fact.active,
+        fact.isTop ? 1 : 0,
+        fact.pinnedAt ?? null,
+        fact.archived ? 1 : 0,
+        fact.archivedAt ?? null,
+        fact.archivedBy ?? null,
+        fact.archiveReason ?? null,
         fact.version,
         fact.schemaVersion,
         fact.metadataJson ?? null,
@@ -383,7 +423,7 @@ export class D1MemoryStore implements MemoryStore {
     includePrivate?: boolean;
     limit?: number;
   }): Promise<FactRecord[]> {
-    const clauses: string[] = ["active = 1"];
+    const clauses: string[] = ["active = 1", "archived = 0"];
     const params: unknown[] = [];
     if (opts?.space) {
       clauses.push("space = ?");
@@ -395,11 +435,215 @@ export class D1MemoryStore implements MemoryStore {
     params.push(opts?.limit ?? 200);
     const res = await this.db
       .prepare(
-        `SELECT * FROM facts WHERE ${clauses.join(" AND ")} ORDER BY importance DESC, updated_at DESC LIMIT ?`
+        `SELECT * FROM facts WHERE ${clauses.join(" AND ")} ORDER BY is_top DESC, importance DESC, updated_at DESC LIMIT ?`
       )
       .bind(...params)
       .all();
     return ((res.results ?? []) as Record<string, unknown>[]).map(rowToFact);
+  }
+
+  async listTopRules(opts?: { includePrivate?: boolean; limit?: number }): Promise<FactRecord[]> {
+    const clauses: string[] = ["active = 1", "archived = 0", "is_top = 1"];
+    const params: unknown[] = [];
+    if (!opts?.includePrivate) {
+      clauses.push("privacy_tier = 'assistant_safe'");
+    }
+    params.push(opts?.limit ?? 25);
+    const res = await this.db
+      .prepare(
+        `SELECT * FROM facts WHERE ${clauses.join(" AND ")} ORDER BY pinned_at DESC, updated_at DESC LIMIT ?`
+      )
+      .bind(...params)
+      .all();
+    return ((res.results ?? []) as Record<string, unknown>[]).map(rowToFact);
+  }
+
+  async listArchivedFacts(opts?: {
+    query?: string;
+    space?: string;
+    limit?: number;
+  }): Promise<FactRecord[]> {
+    const limit = opts?.limit ?? 100;
+    const rawQuery = (opts?.query ?? "").trim();
+    if (rawQuery) {
+      const sanitized = sanitizeFtsQuery(rawQuery);
+      if (sanitized) {
+        const clauses: string[] = ["facts_fts MATCH ?", "f.archived = 1"];
+        const params: unknown[] = [sanitized];
+        if (opts?.space) {
+          clauses.push("f.space = ?");
+          params.push(opts.space);
+        }
+        params.push(limit);
+        const res = await this.db
+          .prepare(
+            `SELECT f.*
+             FROM facts_fts
+             JOIN facts f ON f.rowid = facts_fts.rowid
+             WHERE ${clauses.join(" AND ")}
+             ORDER BY bm25(facts_fts) ASC
+             LIMIT ?`
+          )
+          .bind(...params)
+          .all();
+        const ftsHits = ((res.results ?? []) as Record<string, unknown>[]).map(rowToFact);
+        if (ftsHits.length > 0) return ftsHits;
+      }
+      const like = `%${rawQuery.toLowerCase()}%`;
+      const clauses: string[] = ["archived = 1", "(fact_norm LIKE ? OR LOWER(keywords_bi) LIKE ?)"];
+      const params: unknown[] = [like, like];
+      if (opts?.space) {
+        clauses.push("space = ?");
+        params.push(opts.space);
+      }
+      params.push(limit);
+      const res = await this.db
+        .prepare(
+          `SELECT * FROM facts WHERE ${clauses.join(" AND ")} ORDER BY archived_at DESC, updated_at DESC LIMIT ?`
+        )
+        .bind(...params)
+        .all();
+      return ((res.results ?? []) as Record<string, unknown>[]).map(rowToFact);
+    }
+
+    const clauses: string[] = ["archived = 1"];
+    const params: unknown[] = [];
+    if (opts?.space) {
+      clauses.push("space = ?");
+      params.push(opts.space);
+    }
+    params.push(limit);
+    const res = await this.db
+      .prepare(
+        `SELECT * FROM facts WHERE ${clauses.join(" AND ")} ORDER BY archived_at DESC, updated_at DESC LIMIT ?`
+      )
+      .bind(...params)
+      .all();
+    return ((res.results ?? []) as Record<string, unknown>[]).map(rowToFact);
+  }
+
+  async countArchivedFacts(): Promise<number> {
+    const row = await this.db
+      .prepare("SELECT COUNT(*) as cnt FROM facts WHERE archived = 1")
+      .first<{ cnt?: number }>();
+    return Number(row?.cnt ?? 0);
+  }
+
+  async setFactTopStatus(
+    factId: string,
+    isTop: boolean,
+    nowIso: string
+  ): Promise<FactRecord | null> {
+    const existing = await this.getFactById(factId);
+    if (!existing || existing.active !== 1 || existing.archived === 1) return null;
+
+    // Does NOT update fact_norm/keywords_bi -> 0 FTS5 re-index writes!
+    // Unpinning ONLY removes Top Rule status; NEVER deletes or archives the memory!
+    const nextPinnedAt = isTop ? nowIso : null;
+    const res = await this.db
+      .prepare(
+        `UPDATE facts
+         SET is_top = ?, pinned_at = ?, version = version + 1, updated_at = ?
+         WHERE id = ? AND active = 1 AND archived = 0`
+      )
+      .bind(isTop ? 1 : 0, nextPinnedAt, nowIso, factId)
+      .run();
+    this.recordRowsWritten(res.meta);
+    return {
+      ...existing,
+      isTop: isTop ? 1 : 0,
+      pinnedAt: nextPinnedAt,
+      version: existing.version + 1,
+      updatedAt: nowIso,
+    };
+  }
+
+  async archiveFact(
+    factId: string,
+    opts: { by: ArchiveActor; reason?: string; nowIso: string }
+  ): Promise<FactRecord | null> {
+    const existing = await this.getFactById(factId);
+    if (!existing) return null;
+    if (existing.archived === 1) return existing;
+
+    // Preserve whether this fact was a Top Rule inside metadata_json for easy re-pinning on restore
+    let metaObj: Record<string, unknown> = {};
+    if (existing.metadataJson) {
+      try {
+        const parsed = JSON.parse(existing.metadataJson);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          metaObj = parsed as Record<string, unknown>;
+        }
+      } catch {
+        metaObj = {};
+      }
+    }
+    if (existing.isTop === 1) metaObj.wasTop = true;
+    const nextMeta = Object.keys(metaObj).length > 0 ? JSON.stringify(metaObj) : existing.metadataJson ?? null;
+    const cleanReason = (opts.reason ?? "").trim().slice(0, 240) || null;
+
+    const res = await this.db
+      .prepare(
+        `UPDATE facts
+         SET active = 0, is_top = 0, pinned_at = NULL, archived = 1,
+             archived_at = ?, archived_by = ?, archive_reason = ?,
+             valid_to = COALESCE(valid_to, ?), metadata_json = ?,
+             version = version + 1, updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(opts.nowIso, opts.by, cleanReason, opts.nowIso, nextMeta, opts.nowIso, factId)
+      .run();
+    this.recordRowsWritten(res.meta);
+    return {
+      ...existing,
+      active: 0,
+      isTop: 0,
+      pinnedAt: null,
+      archived: 1,
+      archivedAt: opts.nowIso,
+      archivedBy: opts.by,
+      archiveReason: cleanReason,
+      validTo: existing.validTo ?? opts.nowIso,
+      metadataJson: nextMeta,
+      version: existing.version + 1,
+      updatedAt: opts.nowIso,
+    };
+  }
+
+  async restoreFact(
+    factId: string,
+    opts: { restoreTop?: boolean; nowIso: string }
+  ): Promise<FactRecord | null> {
+    const existing = await this.getFactById(factId);
+    if (!existing) return null;
+
+    const nextTop = opts.restoreTop ? 1 : 0;
+    const nextPinnedAt = opts.restoreTop ? opts.nowIso : null;
+    const res = await this.db
+      .prepare(
+        `UPDATE facts
+         SET active = 1, archived = 0, archived_at = NULL, archived_by = NULL,
+             archive_reason = NULL, valid_to = NULL, superseded_by = NULL,
+             is_top = ?, pinned_at = ?, version = version + 1, updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(nextTop, nextPinnedAt, opts.nowIso, factId)
+      .run();
+    this.recordRowsWritten(res.meta);
+    return {
+      ...existing,
+      active: 1,
+      archived: 0,
+      archivedAt: null,
+      archivedBy: null,
+      archiveReason: null,
+      validTo: null,
+      supersededBy: null,
+      isTop: nextTop,
+      pinnedAt: nextPinnedAt,
+      version: existing.version + 1,
+      updatedAt: opts.nowIso,
+    };
   }
 
   async listFactsSince(sinceIso: string, limit: number): Promise<FactRecord[]> {
@@ -417,7 +661,7 @@ export class D1MemoryStore implements MemoryStore {
     const sanitized = sanitizeFtsQuery(query);
     if (!sanitized) return [];
 
-    const clauses: string[] = ["facts_fts MATCH ?", "f.active = 1"];
+    const clauses: string[] = ["facts_fts MATCH ?", "f.active = 1", "f.archived = 0"];
     const params: unknown[] = [sanitized];
     if (opts?.space) {
       clauses.push("f.space = ?");
@@ -452,9 +696,10 @@ export class D1MemoryStore implements MemoryStore {
         `INSERT INTO facts
          (id, idempotency_key, space, fact, fact_norm, keywords_bi, epistemic_class,
           confidence, importance, privacy_tier, source_episode_id, evidence_quote,
-          valid_from, valid_to, recorded_at, superseded_by, active, version,
+          valid_from, valid_to, recorded_at, superseded_by, active, is_top, pinned_at,
+          archived, archived_at, archived_by, archive_reason, version,
           schema_version, metadata_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(idempotency_key) DO NOTHING`
       )
       .bind(
@@ -475,6 +720,12 @@ export class D1MemoryStore implements MemoryStore {
         newFact.recordedAt,
         newFact.supersededBy ?? null,
         newFact.active,
+        newFact.isTop ? 1 : 0,
+        newFact.pinnedAt ?? null,
+        newFact.archived ? 1 : 0,
+        newFact.archivedAt ?? null,
+        newFact.archivedBy ?? null,
+        newFact.archiveReason ?? null,
         newFact.version,
         newFact.schemaVersion,
         newFact.metadataJson ?? null,
@@ -485,7 +736,7 @@ export class D1MemoryStore implements MemoryStore {
     const updateOldStmt = this.db
       .prepare(
         `UPDATE facts
-         SET active = 0, valid_to = ?, superseded_by = ?, version = version + 1, updated_at = ?
+         SET active = 0, is_top = 0, pinned_at = NULL, valid_to = ?, superseded_by = ?, version = version + 1, updated_at = ?
          WHERE id = ? AND active = 1`
       )
       .bind(nowIso, newFact.id, nowIso, oldFactId);
@@ -497,22 +748,18 @@ export class D1MemoryStore implements MemoryStore {
   }
 
   async deactivateFact(factId: string, nowIso: string): Promise<boolean> {
-    const res = await this.db
-      .prepare(
-        `UPDATE facts
-         SET active = 0, valid_to = ?, version = version + 1, updated_at = ?
-         WHERE id = ? AND active = 1`
-      )
-      .bind(nowIso, nowIso, factId)
-      .run();
-    this.recordRowsWritten(res.meta);
-    return Number(res.meta?.changes ?? 0) >= 1;
+    const archived = await this.archiveFact(factId, {
+      by: "mcp",
+      reason: "Deactivated via memory_correct",
+      nowIso,
+    });
+    return Boolean(archived);
   }
 
   async listSpaces(): Promise<Array<{ space: string; count: number }>> {
     const res = await this.db
       .prepare(
-        "SELECT space, COUNT(*) as cnt FROM facts WHERE active = 1 GROUP BY space ORDER BY cnt DESC"
+        "SELECT space, COUNT(*) as cnt FROM facts WHERE active = 1 AND archived = 0 GROUP BY space ORDER BY cnt DESC"
       )
       .all();
     return ((res.results ?? []) as Record<string, unknown>[]).map((r) => ({

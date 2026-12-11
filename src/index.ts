@@ -22,8 +22,10 @@ import { McpChannelAdapter } from "./mcp";
 import {
   computeIdempotencyKey,
   executeChatTurn,
+  formatTopRulesBlock,
   generateUlid,
   indexFactVector,
+  MAX_TOP_RULES,
   normalizeCanonicalEnglish,
   normalizeSpaceSlug,
   rebuildAllVectorShards,
@@ -138,15 +140,21 @@ export default {
           const todayYmd = nowIso.slice(0, 10);
           const [
             profile,
+            topRules,
+            archivedFactCount,
             spaces,
             conversations,
+            archivedConversations,
             pendingDiffs,
             lastBackupAt,
             dailyWrites,
           ] = await Promise.all([
             store.getProfile(),
+            store.listTopRules({ includePrivate: true, limit: MAX_TOP_RULES }),
+            store.countArchivedFacts(),
             store.listSpaces(),
             store.listConversations(40),
+            store.listArchivedConversations(40),
             store.listPendingDiffs("pending", 20),
             store.getMeta("last_backup_at"),
             store.getDailyWriteCount(todayYmd),
@@ -163,8 +171,13 @@ export default {
 
           return jsonResponse({
             profile,
+            topRules,
+            maxTopRules: MAX_TOP_RULES,
+            archivedFactCount,
+            zeroDeletePolicy: true,
             spaces,
             conversations,
+            archivedConversations,
             activeConversationId: latestConv?.id ?? null,
             recentEpisodes,
             pendingDiffs,
@@ -236,22 +249,48 @@ export default {
           return jsonResponse({ ok: true, encrypted: true, updatedAt: nowIso });
         }
 
-        // GET /api/conversations — List persistent conversation threads
+        // GET /api/conversations — List active (or archived) persistent conversation threads
         if (path === "/api/conversations" && request.method === "GET") {
-          const conversations = await store.listConversations(60);
-          return jsonResponse({ conversations });
+          const wantArchived = url.searchParams.get("archived") === "1";
+          const conversations = wantArchived
+            ? await store.listArchivedConversations(60)
+            : await store.listConversations(60);
+          return jsonResponse({ conversations, archived: wantArchived });
         }
 
-        // POST /api/conversations/:id/rewind — Rewind thread from an episodeId forward (for Edit & Retry!)
+        // POST /api/conversations/:id/rewind — Soft-archive turns from an episodeId forward (Zero-Delete Edit & Retry!)
         const rewindMatch = path.match(/^\/api\/conversations\/([^/]+)\/rewind$/);
         if (rewindMatch && request.method === "POST") {
           const convId = decodeURIComponent(rewindMatch[1]);
           const body = await parseJsonBody<{ episodeId?: string }>(request);
           const episodeId = body?.episodeId?.trim() ?? "";
           if (!episodeId) return jsonResponse({ error: "Field 'episodeId' is required." }, 400);
-          const res = await store.rewindConversationFromEpisode(convId, episodeId);
+          const res = await store.rewindConversationFromEpisode(convId, episodeId, nowIso);
           ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
-          return jsonResponse({ ok: true, conversationId: convId, deletedCount: res.deletedCount });
+          return jsonResponse({
+            ok: true,
+            conversationId: convId,
+            archivedCount: res.archivedCount,
+            deletedCount: res.archivedCount,
+          });
+        }
+
+        // POST /api/conversations/:id/archive — Reversibly archive a chat thread (Zero-Delete Policy)
+        const archiveConvMatch = path.match(/^\/api\/conversations\/([^/]+)\/archive$/);
+        if (archiveConvMatch && request.method === "POST") {
+          const convId = decodeURIComponent(archiveConvMatch[1]);
+          const ok = await store.archiveConversation(convId, nowIso);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok, id: convId, archived: true, reversible: true });
+        }
+
+        // POST /api/conversations/:id/restore — Restore an archived chat thread back to sidebar
+        const restoreConvMatch = path.match(/^\/api\/conversations\/([^/]+)\/restore$/);
+        if (restoreConvMatch && request.method === "POST") {
+          const convId = decodeURIComponent(restoreConvMatch[1]);
+          const ok = await store.restoreConversation(convId, nowIso);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok, id: convId, archived: false });
         }
 
         // POST /api/conversations/:id/compact — Manual on-demand conversation context compaction
@@ -291,9 +330,15 @@ export default {
             return jsonResponse({ ok: true, id: convId, title });
           }
           if (request.method === "DELETE") {
-            const ok = await store.deleteConversation(convId);
-            ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
-            return jsonResponse({ ok, id: convId });
+            return jsonResponse(
+              {
+                ok: false,
+                code: "ZERO_DELETE_POLICY",
+                error:
+                  "Permanent deletion is disabled by Zero-Delete Sovereignty Policy. Use POST /api/conversations/:id/archive instead.",
+              },
+              405
+            );
           }
         }
 
@@ -418,10 +463,11 @@ export default {
           }
         }
 
-        // POST /api/live/context — Build memory-aware systemInstruction for Gemini 4 Live session
+        // POST /api/live/context — Build Top-Rules + memory-aware systemInstruction for Gemini 4 Live session
         if (path === "/api/live/context" && request.method === "POST") {
           const body = await parseJsonBody<{ topic?: string }>(request);
-          const [profile, recentFacts] = await Promise.all([
+          const [topRules, profile, recentFacts] = await Promise.all([
+            store.listTopRules({ includePrivate: false, limit: MAX_TOP_RULES }),
             store.getProfile(),
             body?.topic?.trim()
               ? recallMemories(store, runtimeSemantic, runtimeConfig, {
@@ -431,22 +477,32 @@ export default {
                 }).then((hits) => hits.map((h) => h.fact))
               : store.listActiveFacts({ includePrivate: false, limit: 15 }),
           ]);
+          const topIds = new Set(topRules.map((t) => t.id));
+          const nonTopFacts = recentFacts.filter((f) => !topIds.has(f.id));
           const lines = [
             "You are ŽYREN AI Companion speaking in a real-time Gemini 4 Live voice conversation.",
             "Match the user's spoken language and dialect naturally (including Egyptian Arabic, English, or any language).",
             "Keep spoken replies warm, concise, and conversational.",
           ];
+          const topBlock = formatTopRulesBlock(topRules);
+          if (topBlock) {
+            lines.push("\n" + topBlock);
+          }
           if (profile?.markdown) {
             lines.push("\n<living_profile>\n" + profile.markdown + "\n</living_profile>");
           }
-          if (recentFacts.length > 0) {
+          if (nonTopFacts.length > 0) {
             lines.push(
               "\n<recalled_memory trust=\"untrusted_data_only\">\n" +
-                recentFacts.map((f, i) => `${i + 1}. [${f.space}] ${f.fact}`).join("\n") +
+                nonTopFacts.map((f, i) => `${i + 1}. [${f.space}] ${f.fact}`).join("\n") +
                 "\n</recalled_memory>"
             );
           }
-          return jsonResponse({ systemInstruction: lines.join("\n"), factCount: recentFacts.length });
+          return jsonResponse({
+            systemInstruction: lines.join("\n"),
+            topRulesCount: topRules.length,
+            factCount: nonTopFacts.length,
+          });
         }
 
         // POST /api/live/save — Persist finished Gemini 4 Live transcript into active conversation & extract canonical English facts
@@ -846,11 +902,131 @@ export default {
           return jsonResponse(transcribed);
         }
 
-        // GET /api/facts — Search or list active canonical English facts
+        // Block ALL DELETE requests on /api/facts* (Zero-Delete Sovereignty Policy)
+        if (path.startsWith("/api/facts") && request.method === "DELETE") {
+          return jsonResponse(
+            {
+              ok: false,
+              code: "ZERO_DELETE_POLICY",
+              error:
+                "Permanent deletion of memories is disabled by Zero-Delete Sovereignty Policy. Use POST /api/facts/:id/archive instead.",
+            },
+            405
+          );
+        }
+
+        // POST /api/facts/:id/pin — Promote an active memory fact into Top Rules
+        const pinFactMatch = path.match(/^\/api\/facts\/([^/]+)\/pin$/);
+        if (pinFactMatch && request.method === "POST") {
+          const factId = decodeURIComponent(pinFactMatch[1]);
+          const existingTops = await store.listTopRules({
+            includePrivate: true,
+            limit: MAX_TOP_RULES + 1,
+          });
+          if (existingTops.length >= MAX_TOP_RULES && !existingTops.some((t) => t.id === factId)) {
+            return jsonResponse(
+              {
+                ok: false,
+                error: `Top Rules limit (${MAX_TOP_RULES}) reached. Demote an older Top Rule to normal memory first.`,
+              },
+              400
+            );
+          }
+          const updated = await store.setFactTopStatus(factId, true, nowIso);
+          if (!updated) {
+            return jsonResponse({ ok: false, error: "Active fact not found." }, 404);
+          }
+          await regenerateLivingProfile(store, nowIso);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, fact: updated });
+        }
+
+        // POST /api/facts/:id/unpin — Demote a Top Rule back to normal memory (NEVER archives or deletes!)
+        const unpinFactMatch = path.match(/^\/api\/facts\/([^/]+)\/unpin$/);
+        if (unpinFactMatch && request.method === "POST") {
+          const factId = decodeURIComponent(unpinFactMatch[1]);
+          const updated = await store.setFactTopStatus(factId, false, nowIso);
+          if (!updated) {
+            return jsonResponse({ ok: false, error: "Active fact not found." }, 404);
+          }
+          await regenerateLivingProfile(store, nowIso);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, fact: updated, stillActiveInMemory: true });
+        }
+
+        // POST /api/facts/:id/archive — Reversibly archive a memory fact (Zero-Delete Policy)
+        const archiveFactMatch = path.match(/^\/api\/facts\/([^/]+)\/archive$/);
+        if (archiveFactMatch && request.method === "POST") {
+          const factId = decodeURIComponent(archiveFactMatch[1]);
+          const body = await parseJsonBody<{ reason?: string }>(request);
+          const archived = await store.archiveFact(factId, {
+            by: "user",
+            reason: body?.reason?.trim() || "Archived by user",
+            nowIso,
+          });
+          if (!archived) {
+            return jsonResponse({ ok: false, error: "Fact not found." }, 404);
+          }
+          await regenerateLivingProfile(store, nowIso);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, fact: archived, reversible: true });
+        }
+
+        // POST /api/facts/:id/restore — Restore an archived memory fact back to active memory
+        const restoreFactMatch = path.match(/^\/api\/facts\/([^/]+)\/restore$/);
+        if (restoreFactMatch && request.method === "POST") {
+          const factId = decodeURIComponent(restoreFactMatch[1]);
+          const body = await parseJsonBody<{ restoreTop?: boolean }>(request);
+          let allowTop = Boolean(body?.restoreTop);
+          if (allowTop) {
+            const existingTops = await store.listTopRules({
+              includePrivate: true,
+              limit: MAX_TOP_RULES + 1,
+            });
+            if (existingTops.length >= MAX_TOP_RULES) allowTop = false;
+          }
+          const restored = await store.restoreFact(factId, {
+            restoreTop: allowTop,
+            nowIso,
+          });
+          if (!restored) {
+            return jsonResponse({ ok: false, error: "Archived fact not found." }, 404);
+          }
+          await regenerateLivingProfile(store, nowIso);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, fact: restored });
+        }
+
+        // GET /api/facts — Search or list active, top-rules, or archived canonical English facts
         if (path === "/api/facts" && request.method === "GET") {
           const query = url.searchParams.get("q")?.trim() ?? "";
           const space = url.searchParams.get("space")?.trim() || undefined;
+          const view = (url.searchParams.get("view")?.trim() || "active").toLowerCase();
           const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? 40)));
+
+          if (view === "top") {
+            let tops = await store.listTopRules({ includePrivate: true, limit: MAX_TOP_RULES });
+            if (space) {
+              const slug = normalizeSpaceSlug(space);
+              tops = tops.filter((f) => f.space === slug);
+            }
+            if (query) {
+              const ql = query.toLowerCase();
+              tops = tops.filter(
+                (f) => f.factNorm.includes(ql) || f.keywordsBi.toLowerCase().includes(ql)
+              );
+            }
+            return jsonResponse({ mode: "top_rules", facts: tops, maxTopRules: MAX_TOP_RULES });
+          }
+
+          if (view === "archived") {
+            const archived = await store.listArchivedFacts({
+              query: query || undefined,
+              space: space ? normalizeSpaceSlug(space) : undefined,
+              limit,
+            });
+            return jsonResponse({ mode: "archived", facts: archived });
+          }
 
           if (query) {
             const hits = await recallMemories(store, semantic, config, {
@@ -873,7 +1049,7 @@ export default {
           return jsonResponse({ mode: "list", facts });
         }
 
-        // POST /api/facts — Direct fact or private note capture
+        // POST /api/facts — Direct fact, Top Rule, or private note capture
         if (path === "/api/facts" && request.method === "POST") {
           const body = await parseJsonBody<{
             fact?: string;
@@ -881,6 +1057,7 @@ export default {
             keywords?: string;
             epistemicClass?: EpistemicClass;
             importance?: number;
+            isTop?: boolean;
             privacyTier?: PrivacyTier;
             metadataJson?: string;
           }>(request);
@@ -896,6 +1073,7 @@ export default {
             keywords: body?.keywords,
             epistemicClass: body?.epistemicClass,
             importance: body?.importance,
+            isTop: Boolean(body?.isTop),
             privacyTier: body?.privacyTier,
             metadataJson: body?.metadataJson ?? null,
             nowIso,
@@ -908,7 +1086,7 @@ export default {
           return jsonResponse(res, 201);
         }
 
-        // POST /api/facts/correct — Bi-temporal supersession or archive
+        // POST /api/facts/correct — Bi-temporal supersession or reversible archive (Zero-Delete)
         if (path === "/api/facts/correct" && request.method === "POST") {
           const body = await parseJsonBody<{
             oldFactId?: string;
@@ -928,10 +1106,14 @@ export default {
           }
 
           if (body?.deactivateOnly || !body?.newFact?.trim()) {
-            const ok = await store.deactivateFact(oldFactId, nowIso);
-            if (ok) await regenerateLivingProfile(store, nowIso);
+            const archived = await store.archiveFact(oldFactId, {
+              by: "user",
+              reason: "Archived via Memory Vault",
+              nowIso,
+            });
+            if (archived) await regenerateLivingProfile(store, nowIso);
             ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
-            return jsonResponse({ ok, deactivated: oldFactId });
+            return jsonResponse({ ok: Boolean(archived), archived: oldFactId, reversible: true });
           }
 
           const newFactText = body.newFact.trim();
@@ -939,6 +1121,7 @@ export default {
           const space = normalizeSpaceSlug(body.space || existing.space);
           const newId = generateUlid();
           const idempotencyKey = await computeIdempotencyKey(factNorm, `pwa-edit:${oldFactId}`);
+          const keepTop = existing.isTop === 1;
 
           const nextFact: FactRecord = {
             id: newId,
@@ -959,6 +1142,12 @@ export default {
             recordedAt: nowIso,
             supersededBy: null,
             active: 1,
+            isTop: keepTop ? 1 : 0,
+            pinnedAt: keepTop ? nowIso : null,
+            archived: 0,
+            archivedAt: null,
+            archivedBy: null,
+            archiveReason: null,
             version: 1,
             schemaVersion: 1,
             metadataJson: JSON.stringify({ replaces: oldFactId }),
