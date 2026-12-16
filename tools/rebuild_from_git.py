@@ -45,6 +45,7 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
     facts_updated = 0
     style_profiles_replayed = 0
     style_exemplars_replayed = 0
+    style_configs_replayed = 0
 
     with conn:
         for delta_file in delta_files:
@@ -208,8 +209,8 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
                         """
                         INSERT INTO style_exemplars
                           (id, origin_hash, lang, source_channel, cleaned_text, generic_ai_contrast,
-                           ide_safe, locked_by_user, score, archived, archived_at, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           ide_safe, locked_by_user, score, archived, archived_at, draft_profile_id, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(origin_hash) DO UPDATE SET
                           cleaned_text = excluded.cleaned_text,
                           generic_ai_contrast = excluded.generic_ai_contrast,
@@ -218,6 +219,7 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
                           score = excluded.score,
                           archived = excluded.archived,
                           archived_at = excluded.archived_at,
+                          draft_profile_id = excluded.draft_profile_id,
                           updated_at = excluded.updated_at
                         """,
                         (
@@ -232,11 +234,26 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
                             float(d.get("score", 0.85)),
                             int(d.get("archived", 0)),
                             d.get("archivedAt", d.get("archived_at")),
+                            d.get("draftProfileId", d.get("draft_profile_id")),
                             d.get("createdAt", d.get("created_at")),
                             d.get("updatedAt", d.get("updated_at")),
                         ),
                     )
                     style_exemplars_replayed += 1
+
+                elif rtype == "style_config":
+                    updated_at = d.get("versionUpdatedAt") or d.get("lastSyncAt") or "2026-01-01T00:00:00.000Z"
+                    conn.execute(
+                        """
+                        INSERT INTO meta_state (key, value, updated_at)
+                        VALUES ('style_config_v1', ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                          value = excluded.value,
+                          updated_at = excluded.updated_at
+                        """,
+                        (json.dumps(d, ensure_ascii=False), updated_at),
+                    )
+                    style_configs_replayed += 1
 
         profile_file = vault_dir / "PROFILE_ANCHOR.md"
         profile_loaded = 0
@@ -272,6 +289,7 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
         "facts_updated": facts_updated,
         "style_profiles_replayed": style_profiles_replayed,
         "style_exemplars_replayed": style_exemplars_replayed,
+        "style_configs_replayed": style_configs_replayed,
         "total_facts": total_facts,
         "active_facts": active_facts,
         "total_episodes": total_episodes,

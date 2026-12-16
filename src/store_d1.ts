@@ -159,6 +159,7 @@ function rowToStyleExemplar(r: Record<string, unknown>): StyleExemplarRecord {
     score: Number(r.score ?? 0.8),
     archived: Number(r.archived ?? 0),
     archivedAt: r.archived_at == null ? null : String(r.archived_at),
+    draftProfileId: r.draft_profile_id == null ? null : String(r.draft_profile_id),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -1181,18 +1182,23 @@ export class D1MemoryStore implements MemoryStore {
     return Number(row?.max_v ?? 0) + 1;
   }
 
-  async insertStyleProfile(profile: StyleProfileRecord): Promise<void> {
-    const res = await this.db
+  async insertStyleProfile(profile: StyleProfileRecord): Promise<{ version: number }> {
+    // Atomic version calculation inside SQL prevents concurrent MAX(version)+1 UNIQUE race conditions!
+    const row = await this.db
       .prepare(
         `INSERT INTO style_profiles
          (id, version, status, blueprint_json, manual_overrides_md, base_prompt,
           source_sample_count, created_by, created_at, updated_at, archived, archived_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO NOTHING`
+         VALUES (
+           ?,
+           COALESCE((SELECT MAX(version) FROM style_profiles), 0) + 1,
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         )
+         ON CONFLICT(id) DO NOTHING
+         RETURNING version`
       )
       .bind(
         profile.id,
-        profile.version,
         profile.status,
         profile.blueprintJson,
         profile.manualOverridesMd,
@@ -1204,8 +1210,9 @@ export class D1MemoryStore implements MemoryStore {
         profile.archived ? 1 : 0,
         profile.archivedAt ?? null
       )
-      .run();
-    this.recordRowsWritten(res.meta);
+      .first<{ version?: number }>();
+    this.trackedWrites += row?.version ? 1 : 0;
+    return { version: Number(row?.version ?? profile.version) };
   }
 
   async activateStyleProfile(profileId: string, nowIso: string): Promise<StyleProfileRecord | null> {
@@ -1221,7 +1228,13 @@ export class D1MemoryStore implements MemoryStore {
         "UPDATE style_profiles SET status = 'active', archived = 0, archived_at = NULL, updated_at = ? WHERE id = ?"
       )
       .bind(nowIso, profileId);
-    const results = await this.db.batch([supersedePrev, activateTarget]);
+    // Atomically promote any draft exemplars attached to this draft profile (fixes draft exemplar leakage!)
+    const promoteDraftExemplars = this.db
+      .prepare(
+        "UPDATE style_exemplars SET archived = 0, archived_at = NULL, draft_profile_id = NULL, updated_at = ? WHERE draft_profile_id = ?"
+      )
+      .bind(nowIso, profileId);
+    const results = await this.db.batch([supersedePrev, activateTarget, promoteDraftExemplars]);
     for (const r of results) this.recordRowsWritten(r.meta);
     return {
       ...target,
@@ -1262,8 +1275,8 @@ export class D1MemoryStore implements MemoryStore {
       .prepare(
         `INSERT INTO style_exemplars
          (id, origin_hash, lang, source_channel, cleaned_text, generic_ai_contrast,
-          ide_safe, locked_by_user, score, archived, archived_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ide_safe, locked_by_user, score, archived, archived_at, draft_profile_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(origin_hash) DO NOTHING`
       )
       .bind(
@@ -1278,12 +1291,75 @@ export class D1MemoryStore implements MemoryStore {
         exemplar.score,
         exemplar.archived ? 1 : 0,
         exemplar.archivedAt ?? null,
+        exemplar.draftProfileId ?? null,
         exemplar.createdAt,
         exemplar.updatedAt
       )
       .run();
     this.recordRowsWritten(res.meta);
     return { inserted: Number(res.meta?.changes ?? 0) >= 1 };
+  }
+
+  async upsertStyleExemplarBatch(
+    exemplars: StyleExemplarRecord[]
+  ): Promise<{ insertedCount: number }> {
+    if (exemplars.length === 0) return { insertedCount: 0 };
+    const stmts = exemplars.map((ex) =>
+      this.db
+        .prepare(
+          `INSERT INTO style_exemplars
+           (id, origin_hash, lang, source_channel, cleaned_text, generic_ai_contrast,
+            ide_safe, locked_by_user, score, archived, archived_at, draft_profile_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(origin_hash) DO NOTHING`
+        )
+        .bind(
+          ex.id,
+          ex.originHash,
+          ex.lang,
+          ex.sourceChannel,
+          ex.cleanedText,
+          ex.genericAiContrast,
+          ex.ideSafe ? 1 : 0,
+          ex.lockedByUser ? 1 : 0,
+          ex.score,
+          ex.archived ? 1 : 0,
+          ex.archivedAt ?? null,
+          ex.draftProfileId ?? null,
+          ex.createdAt,
+          ex.updatedAt
+        )
+    );
+    const results = await this.db.batch(stmts);
+    let insertedCount = 0;
+    for (const r of results) {
+      this.recordRowsWritten(r.meta);
+      if (Number(r.meta?.changes ?? 0) >= 1) insertedCount++;
+    }
+    return { insertedCount };
+  }
+
+  async pruneExcessStyleExemplars(
+    lang: StyleLang,
+    maxActive: number,
+    nowIso: string
+  ): Promise<number> {
+    // Enforce MAX_EXEMPLARS_PER_LANG via Zero-Delete auto-archive of lowest-scoring unlocked exemplars
+    const res = await this.db
+      .prepare(
+        `UPDATE style_exemplars
+         SET archived = 1, archived_at = ?, updated_at = ?
+         WHERE id IN (
+           SELECT id FROM style_exemplars
+           WHERE archived = 0 AND lang = ? AND locked_by_user = 0
+           ORDER BY score DESC, updated_at DESC
+           LIMIT -1 OFFSET ?
+         )`
+      )
+      .bind(nowIso, nowIso, lang, Math.max(1, maxActive))
+      .run();
+    this.recordRowsWritten(res.meta);
+    return Number(res.meta?.changes ?? 0);
   }
 
   async listStyleExemplars(opts?: {
@@ -1425,12 +1501,14 @@ export class D1MemoryStore implements MemoryStore {
 
   async markStyleIntakeConsumed(ids: string[], nowIso: string): Promise<void> {
     if (ids.length === 0) return;
-    const stmts = ids.map((id) =>
-      this.db
-        .prepare("UPDATE style_intake SET consumed = 1, updated_at = ? WHERE id = ?")
-        .bind(nowIso, id)
-    );
-    const results = await this.db.batch(stmts);
-    for (const r of results) this.recordRowsWritten(r.meta);
+    // Single SQL statement instead of N individual UPDATEs (protects CF Free 50-query Cron budget!)
+    const placeholders = ids.map(() => "?").join(", ");
+    const res = await this.db
+      .prepare(
+        `UPDATE style_intake SET consumed = 1, updated_at = ? WHERE id IN (${placeholders})`
+      )
+      .bind(nowIso, ...ids)
+      .run();
+    this.recordRowsWritten(res.meta);
   }
 }

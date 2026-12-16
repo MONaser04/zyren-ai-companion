@@ -2088,7 +2088,18 @@ select.input.live-voice-sel { width: 124px; flex: 0 0 auto; }
   margin-top: 8px;
   font-size: 0.88rem;
   line-height: 1.6;
-  color: var(--slate-100);
+  color: var(--ice, #E2E8F0);
+}
+#voice-intensity-seg,
+#voice-lang-tabs {
+  display: inline-flex;
+  width: fit-content;
+}
+#voice-compiled-pre {
+  word-break: normal;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.55;
 }
 .voice-contrast-line {
   margin-top: 6px;

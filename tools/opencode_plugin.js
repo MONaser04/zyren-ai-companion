@@ -3,7 +3,7 @@
  *
  * Auto-loaded by OpenCode from `~/.config/opencode/plugins/zyren-companion-sync.js`:
  * 1. `experimental.chat.system.transform`: Injects Pinned Top Rules + Active Project State + Living Profile
- *    automatically (5-minute memory cache, <3s timeout, 100% fail-open).
+ *    automatically (30-second memory cache for instant style/rule toggles, <3s timeout, 100% fail-open).
  * 2. `event` (`session.idle`): Periodically sends scrubbed incremental session turns to
  *    `POST /api/harness/checkpoint` so milestones & project state stay synced across IDEs & Mobile PWA!
  */
@@ -49,8 +49,10 @@ function scrubSecrets(text) {
     .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]")
     .replace(/\b(?:sk_live|pk_live|rk_live|sk_test)_[0-9A-Za-z]{16,}\b/g, "[REDACTED_STRIPE_KEY]")
     .replace(/\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g, "[REDACTED_SLACK_TOKEN]")
-    .replace(/\b(AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|gho_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-(?:proj|ant|live|test|or-v1)-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z_-]{20,}|tvly-[0-9A-Za-z_-]{15,})\b/g, "[REDACTED_KEY]")
-    .replace(/(Authorization:\s*Bearer\s+)[^\s"'`]+/gi, "$1[REDACTED_TOKEN]");
+    .replace(/\b(AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|gho_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-(?:proj|ant|live|test|or-v1)-[0-9A-Za-z_-]{16,}|sk-[0-9A-Za-z]{32,}|hf_[0-9A-Za-z]{20,}|xai-[0-9A-Za-z_-]{20,}|gsk_[0-9A-Za-z_-]{20,}|tvly-[0-9A-Za-z_-]{15,})\b/g, "[REDACTED_KEY]")
+    .replace(/(Authorization:\s*Bearer\s+)[^\s"'`]+/gi, "$1[REDACTED_TOKEN]")
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}\b/gi, "$1[REDACTED_TOKEN]")
+    .replace(/((?:API_KEY|BEARER_TOKEN|SECRET|PASSWORD|TOKEN)\s*[=:]\s*["']?)[^\s"',;]{10,}/gi, "$1[REDACTED_SECRET]");
 }
 
 function isSystemOrSubagentText(text) {
@@ -130,8 +132,8 @@ export const ZyrenCompanionSyncPlugin = async ({ client, directory }) => {
       }
       const turns = [];
       for (const m of messages.slice(-16)) {
-        // Skip synthetic/subagent messages or tool-only messages
-        if (m?.info?.synthetic === true || m?.info?.parentID) continue;
+        // Skip synthetic system messages ONLY (NOTE: OpenCode sets `m.info.parentID` on EVERY AssistantMessage!)
+        if (m?.info?.synthetic === true) continue;
         const role = m?.info?.role || m?.role;
         if (role !== "user" && role !== "assistant") continue;
         const parts = Array.isArray(m?.parts) ? m.parts : [];

@@ -942,8 +942,10 @@ export class McpChannelAdapter implements ChannelAdapter {
           nowIso
         );
 
-        const inSessionDirective = !updated.enabled
-          ? "IN-SESSION OVERRIDE: Personal voice style is now OFF. Immediately stop mirroring the user's personal voice style for the rest of this session and respond in neutral standard style."
+        const turnedOffChannel =
+          !updated.enabled || args.ide_hooks === false || args.mcp_channel === false;
+        const inSessionDirective = turnedOffChannel
+          ? "IN-SESSION OVERRIDE: Personal voice style is now OFF for this channel/session. Immediately stop mirroring the user's personal voice style for the rest of this session and respond in neutral standard style."
           : "Personal voice style is now ON. Honor <user_voice_style> while preserving <top_rules>, formatting rules, and full technical rigor.";
 
         return rpcResult(id, {

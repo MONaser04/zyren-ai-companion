@@ -124,10 +124,8 @@ export class GitHubVaultExporter implements VaultExporter {
       ]);
 
     const profileChanged = Boolean(profile && profile.updatedAt > lastSync);
-    const styleChanged =
-      styleProfiles.length > 0 ||
-      styleExemplars.length > 0 ||
-      Boolean(styleCfg.versionUpdatedAt && styleCfg.versionUpdatedAt > lastSync);
+    const styleConfigChanged = Boolean(styleCfg.versionUpdatedAt && styleCfg.versionUpdatedAt > lastSync);
+    const styleChanged = styleProfiles.length > 0 || styleExemplars.length > 0 || styleConfigChanged;
 
     if (facts.length === 0 && episodes.length === 0 && !profileChanged && !styleChanged) {
       return {
@@ -148,7 +146,8 @@ export class GitHubVaultExporter implements VaultExporter {
       facts.length > 0 ||
       episodes.length > 0 ||
       styleProfiles.length > 0 ||
-      styleExemplars.length > 0
+      styleExemplars.length > 0 ||
+      styleConfigChanged
     ) {
       const lines: string[] = [];
       for (const ep of episodes) {
@@ -163,6 +162,9 @@ export class GitHubVaultExporter implements VaultExporter {
       // NOTE: Only scrubbed `cleanedText` + `genericAiContrast` are exported; raw voice excerpts & `style_intake` are NEVER exported!
       for (const se of styleExemplars) {
         lines.push(JSON.stringify({ record_type: "style_exemplar", schema_version: 1, data: se }));
+      }
+      if (styleConfigChanged) {
+        lines.push(JSON.stringify({ record_type: "style_config", schema_version: 1, data: styleCfg }));
       }
       deltaPath = buildDeltaPath(nowIso);
       await this.putFile(
@@ -196,6 +198,20 @@ export class GitHubVaultExporter implements VaultExporter {
         sha
       );
       styleProfileUpdated = true;
+    }
+
+    if (!deltaPath && !profileUpdated && !styleProfileUpdated) {
+      return {
+        synced: false,
+        reason: "No exportable files changed since last sync.",
+        factsExported: 0,
+        episodesExported: 0,
+        styleProfilesExported: 0,
+        styleExemplarsExported: 0,
+        profileUpdated: false,
+        styleProfileUpdated: false,
+        syncedAt: nowIso,
+      };
     }
 
     // Advance watermarks only after GitHub commits succeed

@@ -1787,6 +1787,11 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
         locked_fields: [],
       })
     );
+    await saveStyleConfig(
+      store,
+      { enabled: true, intensity: "natural", syncMode: "auto_unlocked", syncProviderId: "gemini", syncModel: "gemini-3.5-flash-lite" },
+      "2026-12-16T05:59:00.000Z"
+    );
     await saveManualStyleEdit(store, { blueprint: bp, manualOverridesMd: "- Keep concise" }, "2026-12-16T06:00:00.000Z");
     await store.upsertStyleExemplar({
       id: "ex_vault_1",
@@ -1845,11 +1850,17 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
         const stats = JSON.parse(pyOut) as {
           style_profiles_replayed: number;
           style_exemplars_replayed: number;
+          style_configs_replayed: number;
         };
         expect(stats.style_profiles_replayed).toBe(1);
         expect(stats.style_exemplars_replayed).toBe(1);
+        expect(stats.style_configs_replayed).toBe(1);
 
         const rebuiltDb = new DatabaseSync(rebuiltPath);
+        const restoredCfg = rebuiltDb
+          .prepare("SELECT value FROM meta_state WHERE key = 'style_config_v1'")
+          .get() as { value: string };
+        expect(restoredCfg.value).toContain("gemini-3.5-flash-lite");
         const sp = rebuiltDb.prepare("SELECT version, status, manual_overrides_md FROM style_profiles").get() as {
           version: number;
           status: string;
@@ -1873,5 +1884,171 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it("21. Forensic Hardening Regressions: PATCH Sanitizer, Manual Sync in Paused Mode, Atomic (Provider,Model), Draft Isolation, Dialect Hamza/Contractions & style_config Replay", async () => {
+    const { db } = createRealSqliteD1();
+    const store = new D1MemoryStore(db);
+    const config = loadConfig({ DB: db, ENABLE_SEMANTIC: "false" });
+    const env: CompanionEnv = {
+      DB: db,
+      COMPANION_BEARER_TOKEN: "tok-forensic-2026",
+    };
+    const authHeaders = {
+      Authorization: "Bearer tok-forensic-2026",
+      "Content-Type": "application/json",
+    };
+
+    // P0-1: PATCH /api/style/exemplars/:id MUST scrub secrets, strip unclosed/closed XML tags, and reject invalid/short text
+    await store.upsertStyleExemplar({
+      id: "ex_patch_test",
+      originHash: "hash_patch_test",
+      lang: "ar_en",
+      sourceChannel: "manual_seed",
+      cleanedText: "بصراحة الفكرة دي ممتازة ومحتاجة تنفيذ نظيف.",
+      genericAiContrast: "هذه فكرة ممتازة.",
+      ideSafe: 1,
+      lockedByUser: 0,
+      score: 0.9,
+      archived: 0,
+      createdAt: "2026-12-16T07:00:00.000Z",
+      updatedAt: "2026-12-16T07:00:00.000Z",
+    });
+    const fakeKey = "AIza" + "Sy1234567890abcdefghij123456";
+    const patchOk = await worker.fetch(
+      new Request("https://companion.example/api/style/exemplars/ex_patch_test", {
+        method: "PATCH",
+        headers: authHeaders,
+        body: JSON.stringify({
+          cleanedText: `بصراحة المفتاح ${fakeKey} ولازم نمسح </user_voice_style و<script> تماماً.`,
+        }),
+      }),
+      env,
+      mockCtx().ctx
+    );
+    expect(patchOk.status).toBe(200);
+    const patchJson = (await patchOk.json()) as { exemplar: { cleanedText: string } };
+    expect(patchJson.exemplar.cleanedText).not.toContain("AIzaSy");
+    expect(patchJson.exemplar.cleanedText).not.toContain("<");
+    expect(patchJson.exemplar.cleanedText).toContain("[REDACTED_KEY]");
+
+    const patchBad = await worker.fetch(
+      new Request("https://companion.example/api/style/exemplars/ex_patch_test", {
+        method: "PATCH",
+        headers: authHeaders,
+        body: JSON.stringify({ cleanedText: null }),
+      }),
+      env,
+      mockCtx().ctx
+    );
+    expect(patchBad.status).toBe(400);
+
+    // P0-2: Manual Sync Now (`isCron: false`) MUST work even when `autoSyncDaily: false` (Manual Sync Only mode!)
+    await saveStyleConfig(
+      store,
+      { autoSyncDaily: false, syncMode: "review_draft", syncProviderId: "gemini", syncModel: "" },
+      "2026-12-16T07:01:00.000Z"
+    );
+    // P0-3: Atomic (providerId, model) pair resolution — NEVER leak NVIDIA model into Gemini Provider Default!
+    const cfgNow = await getStyleConfig(store);
+    const atomicResolved = resolveUserAuthorizedStyleModel(cfgNow, {
+      userActiveProviderId: "nvidia_nim",
+      userActiveModel: "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+    });
+    expect(atomicResolved).toEqual({ providerId: "gemini", model: "" });
+
+    // Seed 3 authentic Egyptian ASR episodes (without hamza/taa-marbuta) + test P1-7 Dialect Guard & P1-2 Draft Isolation!
+    const asrSamples = [
+      "انا عايز اعمل حاجة كويسه اوى عشان ده مهم جداً للمشروع بتاعنا.",
+      "طب بص احنا ممكن نجرب الحل ده الاول وبعدها نشوف النتيجة عاملة ازاي.",
+      "dont use it its broken and we need a clean architecture from scratch.",
+    ];
+    for (let i = 0; i < asrSamples.length; i++) {
+      await store.insertEpisode({
+        id: `ep_asr_${i}`,
+        ts: `2026-12-16T07:1${i}:00.000Z`,
+        channel: "voice",
+        space: "general",
+        role: "user",
+        content: asrSamples[i],
+        privacyTier: "assistant_safe",
+        consolidated: 0,
+        updatedAt: `2026-12-16T07:1${i}:00.000Z`,
+      });
+    }
+
+    // P1-7: Verify Arabic hamza/taa-marbuta/alef-maqsura & English contractions pass Dialect Guard!
+    expect(
+      verifyLexicalPreservation(
+        "انا عايز اعمل حاجة كويسه اوى عشان ده مهم",
+        "أنا عايز أعمل حاجة كويسة أوي عشان ده مهم."
+      ).ok
+    ).toBe(true);
+    expect(
+      verifyLexicalPreservation(
+        "dont use it its broken and needs a fix",
+        "Don't use it, it's broken and needs a fix."
+      ).ok
+    ).toBe(true);
+
+    // P0-2 + P1-2: Cron (`isCron: true`) skips when `autoSyncDaily: false`, while manual (`isCron: false`) runs & isolates draft exemplars!
+    const draftStub = new StubChatProvider(() =>
+      JSON.stringify({
+        blueprint: {
+          ar_en: {
+            voice_summary: "Direct Egyptian Arabic.",
+            tone_rhythm: "Natural.",
+            lexical_habits: ["طب", "بص"],
+            directness_logic: "Pragmatic.",
+            anti_patterns: ["Stiff MSA"],
+          },
+          en: {
+            voice_summary: "Direct English.",
+            tone_rhythm: "Crisp.",
+            lexical_habits: ["clean architecture"],
+            directness_logic: "Evidence-first.",
+            anti_patterns: ["Fluff"],
+          },
+          global_anti_patterns: [],
+        },
+        exemplars: [
+          {
+            sample_index: 0,
+            lang: "ar_en",
+            cleaned_text: "أنا عايز أعمل حاجة كويسة أوي عشان ده مهم جداً للمشروع بتاعنا.",
+            generic_ai_contrast: "أرغب في إنجاز عمل جيد لهذا المشروع.",
+            ide_safe: true,
+            score: 0.95,
+          },
+        ],
+        rejected_indices: [],
+      })
+    );
+
+    const cronSkipped = await runStyleSyncPass(store, draftStub, config, {
+      mode: "daily",
+      isCron: true,
+      nowIso: "2026-12-16T07:20:00.000Z",
+    });
+    expect(cronSkipped.status).toBe("skipped");
+    expect(cronSkipped.reason).toBe("auto_sync_disabled");
+
+    const manualDraft = await runStyleSyncPass(store, draftStub, config, {
+      mode: "daily",
+      isCron: false,
+      nowIso: "2026-12-16T07:21:00.000Z",
+    });
+    expect(manualDraft.ok).toBe(true);
+    expect(manualDraft.status).toBe("draft_created");
+    expect(manualDraft.exemplarsAccepted).toBe(1);
+
+    // Draft exemplar MUST NOT leak into active exemplars before approval!
+    const activeBeforeApprove = await store.listStyleExemplars({ includeArchived: false, limit: 20 });
+    expect(activeBeforeApprove.some((e) => e.cleanedText.includes("كويسة أوي"))).toBe(false);
+
+    // Approving draft atomically promotes its draft exemplar to active!
+    await rollbackStyleProfile(store, manualDraft.profile!.id, "2026-12-16T07:22:00.000Z");
+    const activeAfterApprove = await store.listStyleExemplars({ includeArchived: false, limit: 20 });
+    expect(activeAfterApprove.some((e) => e.cleanedText.includes("كويسة أوي"))).toBe(true);
   });
 });

@@ -10,7 +10,7 @@
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare_Workers-Edge_$0-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/workers/)
 [![Cloudflare D1](https://img.shields.io/badge/SQLite_FTS5_+_1--Bit_BQ-D1_500MB-0051C3?style=for-the-badge&logo=sqlite&logoColor=white)](https://developers.cloudflare.com/d1/)
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP-6366F1?style=for-the-badge)](https://modelcontextprotocol.io/)
-[![Tests](https://img.shields.io/badge/Vitest-20%2F20_Passing-10B981?style=for-the-badge&logo=vitest&logoColor=white)](tests/companion.test.ts)
+[![Tests](https://img.shields.io/badge/Vitest-21%2F21_Passing-10B981?style=for-the-badge&logo=vitest&logoColor=white)](tests/companion.test.ts)
 [![Security](https://img.shields.io/badge/Security-OWASP_ASI06:2026-8B5CF6?style=for-the-badge)](https://genai.owasp.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0F172A?style=for-the-badge)](LICENSE)
 
@@ -229,11 +229,12 @@ zyren-ai-companion/
 │   ├── 0003_compaction.sql        # Rolling conversation summary & auto-compacting metadata
 │   ├── 0004_top_rules_and_zero_delete.sql # Pinned Top Rules, Archive audit trail & SQLite BEFORE DELETE guards
 │   ├── 0005_project_state_and_harness_sync.sql # Bi-temporal `state_key` slots & universal harness checkpoints
-│   └── 0006_adaptive_voice_style.sql # Adaptive Personal Voice tables (`style_profiles`, `style_exemplars`, `style_intake`) + Zero-Delete triggers
+│   ├── 0006_adaptive_voice_style.sql # Adaptive Personal Voice tables (`style_profiles`, `style_exemplars`, `style_intake`) + Zero-Delete triggers
+│   └── 0007_style_hardening.sql   # Episode style index + `draft_profile_id` isolation for draft exemplars
 ├── src/
 │   ├── ports.ts                   # 5 explicit Hexagonal Port interfaces (zero vendor lock-in)
 │   ├── memory.ts                  # Pure domain core (ULID, RRF recall, OWASP fencing, streaming filter)
-│   ├── style.ts                   # Adaptive Personal Voice engine (Dialect Guard, Anti-Subagent Firewall, <=1400-char injector)
+│   ├── style.ts                   # Adaptive Personal Voice engine (Dialect Guard, Anti-Subagent Firewall, <=2200-char injector)
 │   ├── harness.ts                 # Universal Cross-IDE context builder & signal-only checkpoint distiller
 │   ├── compact.ts                 # Auto-compacting rolling summary engine
 │   ├── thinking_catalog.ts        # Protocol-native per-model thinking/reasoning adapter registry
@@ -266,7 +267,7 @@ zyren-ai-companion/
 │   ├── rebuild_from_git.py        # 20-year standalone Python SQLite + FTS5 + Style Vault rebuilder
 │   └── local_mirror.ps1           # Layer-3 Windows Scheduled Task physical mirror (0 MB RAM)
 ├── tests/
-│   ├── companion.test.ts          # 20 real-SQLite end-to-end architecture, style, thinking & security tests
+│   ├── companion.test.ts          # 21 real-SQLite end-to-end architecture, style, thinking & security tests
 │   └── helpers/sqlite_d1_mock.ts  # Real `node:sqlite` D1 harness executing production SQL migrations
 ├── docs/
 │   └── adaptive-style-profile/    # Double-blind adversarial research dossier, blind critiques & 30 verified refs
@@ -307,7 +308,7 @@ npx wrangler login
 # 2. Create 1 free D1 SQLite database and paste its database_id into your local wrangler.toml
 npx wrangler d1 create zyren_memory_db
 
-# 3. Apply all 6 SQLite migrations to production D1
+# 3. Apply all 7 SQLite migrations to production D1
 npm run db:migrate:remote
 
 # 4. Upload your master bearer token securely
@@ -374,7 +375,7 @@ python tools/rebuild_from_git.py --vault-dir ./zyren-memory-vault --output-db ./
 
 ## Verification & Automated Test Suite
 
-Running `npm test` executes **20 real-SQLite (`node:sqlite`) end-to-end tests** against all 6 production SQL migrations:
+Running `npm test` executes **21 real-SQLite (`node:sqlite`) end-to-end tests** against all 7 production SQL migrations:
 
 - **SQLite FTS5 + 3 Scoped Triggers + JSON1 Validation** (`integrity-check` + invalid JSON rejection)
 - **1-Bit Binary Quantization Accuracy & Sub-Millisecond Scan** (`2,000` vectors × `1024-d` = `256 KB`)
@@ -390,7 +391,7 @@ Running `npm test` executes **20 real-SQLite (`node:sqlite`) end-to-end tests** 
 - **SSRF-Safe URL Reader + OWASP Web Context Fencing + `attachments.js` Security Audit**
 - **Conversation Auto-Compacting + SQLite `rowid` Edit/Retry Rewind + Live API `1011` Guard**
 - **Pinned Top Rules (`Tier 0`) + Zero-Delete SQLite Engine Triggers + Universal Cross-IDE Harness Sync**
-- **Adaptive Personal Style Profile Firewalls** (Anti-Subagent/Anti-MCP Human-Speech Guard, `>= 80%` Egyptian Dialect Guard, `auto_unlocked` + `locked_fields` + 1-click Rollback, `<= 1,400`-char injection, IDE `opt-in` + `ide_safe`, Ephemeral A/B Preview, MCP `style_toggle`, and `STYLE_PROFILE.md` + `rebuild_from_git.py` 20-year replay)
+- **Adaptive Personal Style Profile Firewalls & Forensic Hardening** (Anti-Subagent/Anti-MCP Human-Speech Guard, `>= 80%` Egyptian Dialect Guard with orthographic normalization, `PATCH` secret/XML sanitization, atomic `(providerId, model)` routing, draft exemplar isolation, `auto_unlocked` + `locked_fields` + 1-click Rollback, `<= 2,200`-char injection with guaranteed voice anchors, IDE `opt-in` + `ide_safe`, Ephemeral A/B Preview, MCP `style_toggle`, and `STYLE_PROFILE.md` + `style_config_v1` + `rebuild_from_git.py` 20-year replay)
 
 ---
 

@@ -55,15 +55,17 @@ import {
   getStyleConfig,
   parseBlueprint,
   previewStyleComparison,
+  resolveUserAuthorizedStyleModel,
   rollbackStyleProfile,
   runStyleSyncPass,
+  sanitizeExemplarPatch,
+  sanitizeUserStyleConfigPatch,
   saveManualStyleEdit,
   saveStyleConfig,
   scrubStyleSecrets,
   sha256Hex,
   stripAllXmlTags,
   type StyleBlueprint,
-  type StyleConfig,
 } from "./style";
 import { getModelThinkingSpec } from "./thinking_catalog";
 import { transcribeAudioFile } from "./voice";
@@ -565,7 +567,7 @@ export default {
                   limit: 10,
                 }).then((hits) => hits.map((h) => h.fact))
               : store.listActiveFacts({ includePrivate: false, limit: 15 }),
-            buildVoiceStylePrompt(store, { channel: "live", userMessage: body?.topic?.trim() }),
+            buildVoiceStylePrompt(store, { channel: "live" }),
           ]);
           const topIds = new Set(topRules.map((t) => t.id));
           const nonTopFacts = recentFacts.filter((f) => !topIds.has(f.id));
@@ -640,13 +642,19 @@ export default {
           }
 
           let lastUserEpId = generateUlid();
-          for (const turn of turns) {
+          const baseLiveMs = Date.parse(nowIso);
+          for (let turnIdx = 0; turnIdx < turns.length; turnIdx++) {
+            const turn = turns[turnIdx];
             const epId = generateUlid();
             if (turn.role === "user") lastUserEpId = epId;
+            // Monotonic +1ms per turn so `ts > watermark` never skips remaining Live turns across batches!
+            const turnTs = Number.isFinite(baseLiveMs)
+              ? new Date(baseLiveMs + turnIdx).toISOString()
+              : nowIso;
             await store.insertEpisode({
               id: epId,
               conversationId,
-              ts: nowIso,
+              ts: turnTs,
               channel: "voice",
               space,
               role: turn.role,
@@ -654,7 +662,7 @@ export default {
               privacyTier: "assistant_safe",
               consolidated: 0,
               metadataJson: JSON.stringify({ live_model: "gemini-4-live" }),
-              updatedAt: nowIso,
+              updatedAt: turnTs,
             });
           }
 
@@ -1358,13 +1366,14 @@ export default {
           });
         }
 
-        // PUT /api/style/config — Toggle ON/OFF, intensity, channels, autoSyncDaily, syncMode, syncProviderId/syncModel
+        // PUT /api/style/config — Whitelisted user-editable style config fields only!
         if (path === "/api/style/config" && request.method === "PUT") {
-          const body = await parseJsonBody<Partial<StyleConfig>>(request);
-          if (!body || typeof body !== "object") {
+          const body = await parseJsonBody<Record<string, unknown>>(request);
+          if (!body || typeof body !== "object" || Array.isArray(body)) {
             return jsonResponse({ error: "Invalid style config payload." }, 400);
           }
-          const updated = await saveStyleConfig(store, body, nowIso);
+          const safePatch = sanitizeUserStyleConfigPatch(body);
+          const updated = await saveStyleConfig(store, safePatch, nowIso);
           ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
           return jsonResponse({ ok: true, config: updated });
         }
@@ -1487,12 +1496,24 @@ export default {
           if (prompt.length < 4) {
             return jsonResponse({ error: "Provide a test 'prompt' (at least 4 characters)." }, 400);
           }
-          const providerId = body?.providerId?.trim() || syncedSettings?.providerId || undefined;
-          const model = body?.model?.trim() || syncedSettings?.model || undefined;
+          // Atomic (providerId, model) pair resolution — NEVER mix Provider A with Model B or silently burn Workers AI!
+          const styleCfg = await getStyleConfig(store);
+          const chosen = resolveUserAuthorizedStyleModel(styleCfg, {
+            providerId: body?.providerId,
+            model: body?.model,
+            userActiveProviderId: syncedSettings?.providerId,
+            userActiveModel: syncedSettings?.model,
+          });
+          if (!chosen) {
+            return jsonResponse(
+              { error: "Configure a Chat or Sync Provider & API key first to run A/B preview." },
+              400
+            );
+          }
           const preview = await previewStyleComparison(store, chatProvider, {
             prompt,
-            providerId,
-            model,
+            providerId: chosen.providerId,
+            model: chosen.model || undefined,
           });
           return jsonResponse({ ok: true, ...preview });
         }
@@ -1507,12 +1528,16 @@ export default {
           return jsonResponse({ ok: true, profile: activated });
         }
 
-        // POST /api/style/profiles/:id/reject — Reject a draft style profile
+        // POST /api/style/profiles/:id/reject — Reject a pending draft style profile only!
         const styleRejMatch = path.match(/^\/api\/style\/profiles\/([^/]+)\/reject$/);
         if (styleRejMatch && request.method === "POST") {
           const profileId = decodeURIComponent(styleRejMatch[1]);
+          const existing = await store.getStyleProfileById(profileId);
+          if (!existing) return jsonResponse({ error: "Style profile not found." }, 404);
+          if (existing.status !== "draft") {
+            return jsonResponse({ error: "Only draft style profiles can be rejected." }, 400);
+          }
           const rejected = await store.updateStyleProfileStatus(profileId, "rejected", nowIso);
-          if (!rejected) return jsonResponse({ error: "Style profile not found." }, 404);
           ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
           return jsonResponse({ ok: true, profile: rejected });
         }
@@ -1569,19 +1594,19 @@ export default {
           return jsonResponse({ ok: true, insertedCount });
         }
 
-        // PATCH /api/style/exemplars/:id — Toggle ideSafe / lockedByUser / archived or edit exemplar
+        // PATCH /api/style/exemplars/:id — Sanitized toggle/edit (scrubs secrets, strips XML, validates length!)
         const styleExMatch = path.match(/^\/api\/style\/exemplars\/([^/]+)$/);
         if (styleExMatch && request.method === "PATCH") {
           const exemplarId = decodeURIComponent(styleExMatch[1]);
-          const body = await parseJsonBody<{
-            ideSafe?: boolean;
-            lockedByUser?: boolean;
-            archived?: boolean;
-            cleanedText?: string;
-            genericAiContrast?: string;
-          }>(request);
-          if (!body) return jsonResponse({ error: "Invalid exemplar patch payload." }, 400);
-          const updated = await store.updateStyleExemplarFlags(exemplarId, body, nowIso);
+          const body = await parseJsonBody<Record<string, unknown>>(request);
+          if (!body || typeof body !== "object" || Array.isArray(body)) {
+            return jsonResponse({ error: "Invalid exemplar patch payload." }, 400);
+          }
+          const sanitized = sanitizeExemplarPatch(body);
+          if (!sanitized.ok) {
+            return jsonResponse({ error: sanitized.error || "Invalid exemplar fields." }, 400);
+          }
+          const updated = await store.updateStyleExemplarFlags(exemplarId, sanitized.fields, nowIso);
           if (!updated) return jsonResponse({ error: "Style exemplar not found." }, 404);
           ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
           return jsonResponse({ ok: true, exemplar: updated });

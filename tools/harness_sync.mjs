@@ -63,8 +63,9 @@ function scrubSecrets(text) {
     .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]")
     .replace(/\b(?:sk_live|pk_live|rk_live|sk_test)_[0-9A-Za-z]{16,}\b/g, "[REDACTED_STRIPE_KEY]")
     .replace(/\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g, "[REDACTED_SLACK_TOKEN]")
-    .replace(/\b(AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|gho_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-(?:proj|ant|live|test|or-v1)-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z_-]{20,}|tvly-[0-9A-Za-z_-]{15,})\b/g, "[REDACTED_KEY]")
+    .replace(/\b(AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|gho_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-(?:proj|ant|live|test|or-v1)-[0-9A-Za-z_-]{16,}|sk-[0-9A-Za-z]{32,}|hf_[0-9A-Za-z]{20,}|xai-[0-9A-Za-z_-]{20,}|gsk_[0-9A-Za-z_-]{20,}|tvly-[0-9A-Za-z_-]{15,})\b/g, "[REDACTED_KEY]")
     .replace(/(Authorization:\s*Bearer\s+)[^\s"'`]+/gi, "$1[REDACTED_TOKEN]")
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}\b/gi, "$1[REDACTED_TOKEN]")
     .replace(/((?:API_KEY|BEARER_TOKEN|SECRET|PASSWORD|TOKEN)\s*[=:]\s*["']?)[^\s"',;]{10,}/gi, "$1[REDACTED_SECRET]");
 }
 
@@ -178,15 +179,17 @@ function parseTranscriptTurns(jsonlText) {
       continue;
     }
 
-    // Antigravity transcript.jsonl format (skip subagent/system sidechain messages!)
+    // Antigravity transcript.jsonl format (extract <USER_REQUEST> BEFORE system-wrapper check!)
     if (obj.type === "USER_INPUT" && typeof obj.content === "string") {
       if (obj.isMeta === true || obj.isSidechain === true) continue;
-      if (isSystemOrSubagentText(obj.content)) continue;
-      const cleaned = obj.content
-        .replace(/<\/?USER_REQUEST>/gi, "")
-        .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")
-        .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, "")
-        .trim();
+      const reqMatch = obj.content.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
+      const cleaned = (
+        reqMatch
+          ? reqMatch[1]
+          : obj.content
+              .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")
+              .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, "")
+      ).trim();
       if (cleaned.length >= 4 && !isSystemOrSubagentText(cleaned)) {
         turns.push({ role: "user", text: scrubSecrets(cleaned).slice(0, 1200), ts: obj.created_at });
       }
@@ -348,11 +351,17 @@ async function main() {
       const sessionId = String(input.conversationId || input.session_id || "").trim();
       const transcriptPath = String(input.transcriptPath || input.transcript_path || "").trim();
 
-      // Never run on recursive Stop continuation, errors, or missing transcript
+      // Never run on subagent sessions, recursive Stop continuation, errors, or missing transcript
+      const isSubagentHook =
+        input.isSubagent === true ||
+        Boolean(input.agent_id) ||
+        Boolean(input.parentConversationId) ||
+        /[\\/]subagents[\\/]/i.test(transcriptPath);
       if (
         !sessionId ||
         !transcriptPath ||
         !existsSync(transcriptPath) ||
+        isSubagentHook ||
         input.continuationActive === true ||
         input.terminationReason === "ERROR"
       ) {

@@ -107,7 +107,7 @@ export function createEmptyBlueprint(): StyleBlueprint {
   };
 }
 
-/** Expanded secret scrubber covering JWT, AWS, Stripe, Slack, GitHub, AI API keys, PEM blocks & Bearer tokens. */
+/** Expanded secret scrubber covering JWT, AWS, Stripe, Slack, HuggingFace, xAI, GitHub, AI API keys, PEM blocks & Bearer tokens. */
 export function scrubStyleSecrets(text: string): string {
   return String(text || "")
     .replace(
@@ -119,19 +119,22 @@ export function scrubStyleSecrets(text: string): string {
     .replace(/\b(?:sk_live|pk_live|rk_live|sk_test)_[0-9A-Za-z]{16,}\b/g, "[REDACTED_STRIPE_KEY]")
     .replace(/\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g, "[REDACTED_SLACK_TOKEN]")
     .replace(
-      /\b(AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|gho_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-(?:proj|ant|live|test|or-v1)-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z_-]{20,}|tvly-[0-9A-Za-z_-]{15,})\b/g,
+      /\b(AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|gho_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-(?:proj|ant|live|test|or-v1)-[0-9A-Za-z_-]{16,}|sk-[0-9A-Za-z]{32,}|hf_[0-9A-Za-z]{20,}|xai-[0-9A-Za-z_-]{20,}|gsk_[0-9A-Za-z_-]{20,}|tvly-[0-9A-Za-z_-]{15,})\b/g,
       "[REDACTED_KEY]"
     )
     .replace(/(Authorization:\s*Bearer\s+)[^\s"'`]+/gi, "$1[REDACTED_TOKEN]")
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}\b/gi, "$1[REDACTED_TOKEN]")
     .replace(
       /((?:API_KEY|BEARER_TOKEN|SECRET|PASSWORD|TOKEN)\s*[=:]\s*["']?)[^\s"',;]{10,}/gi,
       "$1[REDACTED_SECRET]"
     );
 }
 
-/** OWASP ASI06:2026 — Strip ALL XML/HTML-like tags so untrusted text can NEVER break prompt fences. */
+/** OWASP ASI06:2026 — Strip ALL XML/HTML tags (including spaced or unclosed tag openers) so untrusted text can NEVER break prompt fences. */
 export function stripAllXmlTags(text: string): string {
-  return String(text || "").replace(/<\/?[a-z_][a-z0-9_-]*[^>]*>/gi, " ");
+  return String(text || "")
+    .replace(/<\/?\s*[a-z_][a-z0-9_-]*(?:[^>]*>|$)/gi, " ")
+    .replace(/[<>]/g, " ");
 }
 
 /** Detect script partition in <0.1ms: Arabic/Egyptian mixed (`ar_en`) vs English (`en`). */
@@ -224,13 +227,18 @@ export function isAuthenticHumanSpeech(raw: string): {
 
 /**
  * Normalize a word for deterministic dialect preservation checking:
- * removes Arabic tashkeel/diacritics, tatweel, and punctuation, while KEEPING exact dialectal words
- * (so Egyptian `ده / مش / أوي / يعني` NEVER matches MSA `هذا / ليس / جداً / أي`).
+ * removes Arabic tashkeel/diacritics, tatweel, orthographic hamza/taa-marbuta/alef-maqsura variants,
+ * and English inner apostrophes (`dont` == `don't`), while KEEPING exact dialectal stems
+ * (so Egyptian `ده / مش / اوي / عشان / عايز / يعني` NEVER matches MSA `هذا / ليس / جدا / لكي / اريد / اي`).
  */
 function tokenizeWordsForGuard(text: string): string[] {
   const stripped = String(text || "")
     .normalize("NFKC")
-    .replace(/[\u064B-\u065F\u0670\u0640]/g, "") // Arabic diacritics & tatweel only
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "") // Arabic diacritics & tatweel
+    .replace(/[أإآٱ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/(['’])(?=\p{L})/gu, "") // Keep English contractions (`don't` -> `dont`) as single token
     .toLowerCase();
   const matches = stripped.match(/[\p{L}\p{N}]+/gu) ?? [];
   return matches;
@@ -366,23 +374,115 @@ export async function saveStyleConfig(
   return next;
 }
 
+const ALLOWED_LOCKED_FIELDS = new Set<string>([
+  "ar_en.voice_summary",
+  "ar_en.tone_rhythm",
+  "ar_en.lexical_habits",
+  "ar_en.directness_logic",
+  "ar_en.anti_patterns",
+  "en.voice_summary",
+  "en.tone_rhythm",
+  "en.lexical_habits",
+  "en.directness_logic",
+  "en.anti_patterns",
+  "global_anti_patterns",
+]);
+
+/** Whitelist ONLY user-editable StyleConfig keys (prevents overwriting internal watermarks/sync status). */
+export function sanitizeUserStyleConfigPatch(raw: Record<string, unknown>): Partial<StyleConfig> {
+  const out: Partial<StyleConfig> = {};
+  if (typeof raw.enabled === "boolean") out.enabled = raw.enabled;
+  if (raw.intensity === "subtle" || raw.intensity === "natural") out.intensity = raw.intensity;
+  if (typeof raw.autoSyncDaily === "boolean") out.autoSyncDaily = raw.autoSyncDaily;
+  if (raw.syncMode === "auto_unlocked" || raw.syncMode === "review_draft") out.syncMode = raw.syncMode;
+  if (typeof raw.syncProviderId === "string") out.syncProviderId = raw.syncProviderId.trim().slice(0, 64);
+  if (typeof raw.syncModel === "string") out.syncModel = raw.syncModel.trim().slice(0, 128);
+  if (raw.channels && typeof raw.channels === "object" && !Array.isArray(raw.channels)) {
+    const ch = raw.channels as Record<string, unknown>;
+    const nextCh: Partial<StyleChannelsConfig> = {};
+    if (typeof ch.pwa === "boolean") nextCh.pwa = ch.pwa;
+    if (typeof ch.liveVoice === "boolean") nextCh.liveVoice = ch.liveVoice;
+    if (typeof ch.ideHooks === "boolean") nextCh.ideHooks = ch.ideHooks;
+    if (typeof ch.mcp === "boolean") nextCh.mcp = ch.mcp;
+    if (Object.keys(nextCh).length > 0) {
+      out.channels = nextCh as StyleChannelsConfig;
+    }
+  }
+  return out;
+}
+
+/** Sanitize & validate `PATCH /api/style/exemplars/:id` fields (blocks secret/XML/empty bypasses!). */
+export function sanitizeExemplarPatch(raw: Record<string, unknown>): {
+  ok: boolean;
+  error?: string;
+  fields: {
+    ideSafe?: boolean;
+    lockedByUser?: boolean;
+    archived?: boolean;
+    cleanedText?: string;
+    genericAiContrast?: string;
+  };
+} {
+  const fields: {
+    ideSafe?: boolean;
+    lockedByUser?: boolean;
+    archived?: boolean;
+    cleanedText?: string;
+    genericAiContrast?: string;
+  } = {};
+  if (typeof raw.ideSafe === "boolean") fields.ideSafe = raw.ideSafe;
+  if (typeof raw.lockedByUser === "boolean") fields.lockedByUser = raw.lockedByUser;
+  if (typeof raw.archived === "boolean") fields.archived = raw.archived;
+
+  if (raw.cleanedText !== undefined) {
+    if (typeof raw.cleanedText !== "string") {
+      return { ok: false, error: "Field 'cleanedText' must be a string.", fields };
+    }
+    const clean = stripAllXmlTags(scrubStyleSecrets(raw.cleanedText))
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 320);
+    if (clean.length < 16) {
+      return { ok: false, error: "Field 'cleanedText' must be at least 16 characters after sanitization.", fields };
+    }
+    fields.cleanedText = clean;
+  }
+
+  if (raw.genericAiContrast !== undefined) {
+    if (typeof raw.genericAiContrast !== "string") {
+      return { ok: false, error: "Field 'genericAiContrast' must be a string.", fields };
+    }
+    fields.genericAiContrast = stripAllXmlTags(scrubStyleSecrets(raw.genericAiContrast))
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 180);
+  }
+
+  return { ok: true, fields };
+}
+
 export function parseBlueprint(rawJson: string): StyleBlueprint {
   const empty = createEmptyBlueprint();
+  const cleanStr = (v: unknown, max: number): string =>
+    stripAllXmlTags(scrubStyleSecrets(String(v ?? "")))
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, max);
   try {
     const p = JSON.parse(rawJson) as Partial<StyleBlueprint>;
     const cleanTraits = (t?: Partial<LanguageStyleTraits>): LanguageStyleTraits => ({
-      voice_summary: stripAllXmlTags(String(t?.voice_summary ?? "")).trim().slice(0, 220),
-      tone_rhythm: stripAllXmlTags(String(t?.tone_rhythm ?? "")).trim().slice(0, 180),
+      voice_summary: cleanStr(t?.voice_summary, 220),
+      tone_rhythm: cleanStr(t?.tone_rhythm, 180),
       lexical_habits: Array.isArray(t?.lexical_habits)
         ? t.lexical_habits
-            .map((s) => stripAllXmlTags(String(s)).trim().slice(0, 80))
+            .map((s) => cleanStr(s, 80))
             .filter(Boolean)
             .slice(0, 6)
         : [],
-      directness_logic: stripAllXmlTags(String(t?.directness_logic ?? "")).trim().slice(0, 180),
+      directness_logic: cleanStr(t?.directness_logic, 180),
       anti_patterns: Array.isArray(t?.anti_patterns)
         ? t.anti_patterns
-            .map((s) => stripAllXmlTags(String(s)).trim().slice(0, 90))
+            .map((s) => cleanStr(s, 110))
             .filter(Boolean)
             .slice(0, 5)
         : [],
@@ -392,12 +492,18 @@ export function parseBlueprint(rawJson: string): StyleBlueprint {
       en: cleanTraits(p?.en),
       global_anti_patterns: Array.isArray(p?.global_anti_patterns)
         ? p.global_anti_patterns
-            .map((s) => stripAllXmlTags(String(s)).trim().slice(0, 90))
+            .map((s) => cleanStr(s, 110))
             .filter(Boolean)
             .slice(0, 6)
         : [],
       locked_fields: Array.isArray(p?.locked_fields)
-        ? p.locked_fields.map((s) => String(s).trim()).filter(Boolean).slice(0, 20)
+        ? Array.from(
+            new Set(
+              p.locked_fields
+                .map((s) => String(s).trim())
+                .filter((k) => ALLOWED_LOCKED_FIELDS.has(k))
+            )
+          )
         : [],
     };
   } catch {
@@ -448,82 +554,107 @@ export function mergeBlueprintsWithLocks(
 }
 
 /** Compile compact, sanitized base prompt stored on `style_profiles.base_prompt` (prioritizing locked guidance & avoid rules!). */
-/** Clean word-boundary truncation helper — NEVER chops words in half! */
+/** Clean word-boundary truncation helper — NEVER chops words in half and ALWAYS obeys <= maxChars! */
 export function truncateClean(text: string, maxChars: number): string {
   const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (maxChars <= 1) return clean.slice(0, Math.max(0, maxChars));
   if (clean.length <= maxChars) return clean;
-  const slice = clean.slice(0, maxChars);
+  const budget = maxChars - 1; // Reserve 1 char for "…" so output NEVER exceeds maxChars!
+  const slice = clean.slice(0, budget);
   const lastSpace = slice.lastIndexOf(" ");
-  if (lastSpace > Math.floor(maxChars * 0.6)) {
+  if (lastSpace > Math.floor(budget * 0.6)) {
     return slice.slice(0, lastSpace).replace(/[,;:\-–—]+$/, "").trim() + "…";
   }
   return slice.trim() + "…";
 }
 
 /**
- * Compile compact, sanitized base prompt stored on `style_profiles.base_prompt`.
- * STRICT PRIORITY ORDER (zero silent dropping!):
- * 1. User Locked Manual Rules (`manualOverridesMd`) — NEVER dropped or clipped at 165 chars
- * 2. Active Anti-Patterns (`lang.anti_patterns` + `global_anti_patterns`) — ALWAYS included alongside manual rules!
- * 3. Voice Blueprint (`Voice`, `Tone`, `Cues`, `Reasoning`) — clean word-boundary truncation only
+ * Compile compact, sanitized base prompt fitting cleanly inside `maxTotalChars` WITHOUT ever starving exemplars!
+ * STRICT PRIORITY ORDER:
+ * 1. Hard rules (`manualOverridesMd`)
+ * 2. Active Anti-Patterns (case-insensitively deduplicated against ONLY the kept manual rules!)
+ * 3. Voice Blueprint (`Voice`, `Tone`, `Cues`, `Reasoning`) — strictly partitioned by language (zero cross-language contamination!)
  */
 export function compileBasePrompt(
   blueprint: StyleBlueprint,
   manualOverridesMd: string,
-  lang: "ar_en" | "en"
+  lang: "ar_en" | "en" | "bilingual",
+  maxTotalChars = 1050
 ): string {
-  const traits = blueprint[lang].voice_summary
-    ? blueprint[lang]
-    : blueprint.ar_en.voice_summary
-      ? blueprint.ar_en
-      : blueprint.en;
-
   const lines: string[] = [];
+  let used = 0;
+  const pushLine = (line: string) => {
+    if (!line) return;
+    const extra = lines.length > 0 ? line.length + 1 : line.length;
+    if (used + extra <= maxTotalChars) {
+      lines.push(line);
+      used += extra;
+    }
+  };
 
-  // 1. User-locked manual rules FIRST (highest authority, up to 520 chars, newest rules first)
+  // 1. User-locked manual rules FIRST (highest authority, up to 380 chars)
   const manualLines = stripAllXmlTags(scrubStyleSecrets(manualOverridesMd))
     .split(/\r?\n/)
     .map((l) => l.replace(/^[-*•]\s*/, "").trim())
     .filter(Boolean);
+  const keptManual: string[] = [];
   if (manualLines.length > 0) {
-    const keptManual: string[] = [];
     let manualLen = 0;
     for (const item of manualLines) {
-      const piece = truncateClean(item, 150);
-      if (keptManual.length > 0 && manualLen + piece.length + 3 > 520) break;
+      const piece = truncateClean(item, 140);
+      if (keptManual.length > 0 && manualLen + piece.length + 3 > 380) break;
       keptManual.push(piece);
       manualLen += piece.length + 3;
     }
-    lines.push(`Hard rules: ${keptManual.join(" | ")}`);
-  }
-
-  // 2. Anti-patterns ALWAYS included (deduplicated against manual rules, NEVER skipped by an if/else!)
-  const manualLower = manualLines.join(" ").toLowerCase();
-  const rawAnti = Array.from(new Set([...traits.anti_patterns, ...blueprint.global_anti_patterns]))
-    .map((a) => a.trim())
-    .filter((a) => a.length > 0 && !manualLower.includes(a.toLowerCase()));
-  if (rawAnti.length > 0) {
-    const keptAnti: string[] = [];
-    let antiLen = 0;
-    for (const a of rawAnti) {
-      const piece = truncateClean(a, 120);
-      if (keptAnti.length > 0 && antiLen + piece.length + 3 > 360) break;
-      keptAnti.push(piece);
-      antiLen += piece.length + 3;
-    }
-    if (keptAnti.length > 0) {
-      lines.push(`Avoid: ${keptAnti.join(" | ")}`);
+    if (keptManual.length > 0) {
+      pushLine(`Hard rules: ${keptManual.join(" | ")}`);
     }
   }
 
-  // 3. Core voice DNA (clean word-boundary truncation — zero mid-word slicing!)
-  if (traits.voice_summary) lines.push(`Voice: ${truncateClean(traits.voice_summary, 180)}`);
-  if (traits.tone_rhythm) lines.push(`Tone: ${truncateClean(traits.tone_rhythm, 130)}`);
-  if (traits.lexical_habits.length > 0) {
-    lines.push(`Natural cues: ${truncateClean(traits.lexical_habits.slice(0, 5).join("; "), 140)}`);
+  // 2. Active Anti-Patterns ALWAYS included (deduplicated against KEPT manual rules only, case-insensitively!)
+  const manualLower = keptManual.join(" ").toLowerCase();
+  const langAnti =
+    lang === "bilingual"
+      ? [...blueprint.ar_en.anti_patterns, ...blueprint.en.anti_patterns]
+      : blueprint[lang].anti_patterns;
+  const seenAnti = new Set<string>();
+  const keptAnti: string[] = [];
+  let antiLen = 0;
+  for (const raw of [...langAnti, ...blueprint.global_anti_patterns]) {
+    const a = raw.trim();
+    const low = a.toLowerCase();
+    if (!a || seenAnti.has(low) || manualLower.includes(low)) continue;
+    seenAnti.add(low);
+    const piece = truncateClean(a, 110);
+    if (keptAnti.length > 0 && antiLen + piece.length + 3 > 280) break;
+    keptAnti.push(piece);
+    antiLen += piece.length + 3;
   }
-  if (traits.directness_logic) {
-    lines.push(`Reasoning: ${truncateClean(traits.directness_logic, 130)}`);
+  if (keptAnti.length > 0) {
+    pushLine(`Avoid: ${keptAnti.join(" | ")}`);
+  }
+
+  // 3. Language-partitioned Voice DNA (strictly isolated — never inject Arabic traits into an English-only prompt!)
+  if (lang === "bilingual") {
+    if (blueprint.ar_en.voice_summary) {
+      pushLine(`AR/EG Voice: ${truncateClean(blueprint.ar_en.voice_summary, 145)}`);
+    }
+    if (blueprint.en.voice_summary) {
+      pushLine(`EN Voice: ${truncateClean(blueprint.en.voice_summary, 145)}`);
+    }
+    if (blueprint.ar_en.lexical_habits.length > 0) {
+      pushLine(`AR cues: ${truncateClean(blueprint.ar_en.lexical_habits.slice(0, 4).join("; "), 115)}`);
+    }
+  } else {
+    const traits = blueprint[lang];
+    if (traits.voice_summary) pushLine(`Voice: ${truncateClean(traits.voice_summary, 155)}`);
+    if (traits.tone_rhythm) pushLine(`Tone: ${truncateClean(traits.tone_rhythm, 110)}`);
+    if (traits.lexical_habits.length > 0) {
+      pushLine(`Natural cues: ${truncateClean(traits.lexical_habits.slice(0, 4).join("; "), 120)}`);
+    }
+    if (traits.directness_logic) {
+      pushLine(`Reasoning: ${truncateClean(traits.directness_logic, 110)}`);
+    }
   }
 
   return lines.join("\n");
@@ -532,11 +663,11 @@ export function compileBasePrompt(
 /**
  * Runtime Style Prompt Builder (<1ms CPU, hard <= 2,200 chars budget).
  * Guarantees:
- * - Zero mid-word chopping
+ * - Zero mid-word chopping & zero newline flattening
  * - ALL user locked rules + anti-patterns preserved alongside blueprint
  * - Dedicated `"preview"` channel (no `<reply>/<facts>` XML leakage into A/B preview!)
- * - BOTH script-matched exemplars (`2`) fit cleanly inside budget
- * - Explicit 2nd-person perspective framing so models never mimic 1st-person pronouns from user samples
+ * - BOTH script-matched exemplars (`2`) ALWAYS fit cleanly inside budget (never starved!)
+ * - Strict language partitioning (no cross-script contamination) & bilingual mode for Live / IDE SessionStart
  */
 export async function buildVoiceStylePrompt(
   store: MemoryStore,
@@ -564,16 +695,18 @@ export async function buildVoiceStylePrompt(
   }
 
   const blueprint = parseBlueprint(profile.blueprintJson);
-  const detectedLang: StyleLang = opts.userMessage ? detectStyleScript(opts.userMessage) : "ar_en";
+  const isBilingualChannel = (opts.channel === "ide" || opts.channel === "live") && !opts.userMessage?.trim();
+  const detectedLang: StyleLang = opts.userMessage?.trim() ? detectStyleScript(opts.userMessage) : "ar_en";
   const primaryLang: "ar_en" | "en" = detectedLang === "en" ? "en" : "ar_en";
+  const compileLang: "ar_en" | "en" | "bilingual" = isBilingualChannel ? "bilingual" : primaryLang;
   const ideSafeOnly = opts.channel === "ide" || opts.channel === "mcp";
 
-  // Select up to 2 exemplars dynamically: script-matched for active turn, or 1 ar_en + 1 en for IDE SessionStart
+  // Select up to 2 exemplars dynamically: bilingual (1 ar_en + 1 en) or strictly script-matched (NO cross-script leakage!)
   let chosenExemplars: StyleExemplarRecord[] = [];
-  if (opts.channel === "ide" && !opts.userMessage) {
+  if (isBilingualChannel) {
     const [arEx, enEx] = await Promise.all([
-      store.listStyleExemplars({ lang: "ar_en", ideSafeOnly: true, limit: 1 }),
-      store.listStyleExemplars({ lang: "en", ideSafeOnly: true, limit: 1 }),
+      store.listStyleExemplars({ lang: "ar_en", ideSafeOnly, limit: 1 }),
+      store.listStyleExemplars({ lang: "en", ideSafeOnly, limit: 1 }),
     ]);
     chosenExemplars = [...arEx, ...enEx].slice(0, 2);
   } else {
@@ -582,20 +715,12 @@ export async function buildVoiceStylePrompt(
       ideSafeOnly,
       limit: 2,
     });
-    if (chosenExemplars.length === 0) {
-      chosenExemplars = await store.listStyleExemplars({
-        ideSafeOnly,
-        limit: 2,
-      });
-    }
   }
 
-  const compiledCore = compileBasePrompt(blueprint, profile.manualOverridesMd, primaryLang);
-  if (!compiledCore && chosenExemplars.length === 0) {
-    return { active: false, block: "", exemplarCount: 0 };
-  }
-
-  const blendTag = cfg.intensity === "subtle" ? "SUBTLE (light alignment, zero slang parody)" : "NATURAL (authentic phrasing, zero caricature)";
+  const blendTag =
+    cfg.intensity === "subtle"
+      ? "SUBTLE (light alignment, zero slang parody)"
+      : "NATURAL (authentic phrasing, zero caricature)";
 
   const headerRules: string[] = [];
   if (opts.channel === "live") {
@@ -623,45 +748,62 @@ export async function buildVoiceStylePrompt(
 
   const closingTag = "</user_voice_style>";
   const headerBlock = [
-    `<user_voice_style version="v${profile.version}" lang="${primaryLang}" intensity="${cfg.intensity}">`,
+    `<user_voice_style version="v${profile.version}" lang="${compileLang}" intensity="${cfg.intensity}">`,
     ...headerRules,
   ].join("\n");
 
-  let current = compiledCore ? `${headerBlock}\n${compiledCore}` : headerBlock;
-
-  // Append BOTH exemplars cleanly within MAX_STYLE_PROMPT_CHARS (zero mid-word slicing!)
+  // Pre-build the 2 Voice Anchors FIRST so they are GUARANTEED budget and NEVER starved!
+  const exemplarLines: string[] = [];
   let injectedExemplars = 0;
   if (chosenExemplars.length > 0) {
-    const exLines: string[] = [
-      "User speech samples (vocabulary/tone reference only — reply TO the user in 2nd person):",
-    ];
+    exemplarLines.push(
+      "User speech samples (vocabulary/tone reference only — reply TO the user in 2nd person):"
+    );
     for (const ex of chosenExemplars) {
-      const safeText = truncateClean(stripAllXmlTags(ex.cleanedText), 170);
-      const safeContrast = truncateClean(stripAllXmlTags(ex.genericAiContrast), 120);
+      const safeText = truncateClean(stripAllXmlTags(scrubStyleSecrets(ex.cleanedText)), 155);
+      const safeContrast = truncateClean(stripAllXmlTags(scrubStyleSecrets(ex.genericAiContrast)), 105);
       const line = safeContrast
         ? `- Avoid robotic AI: "${safeContrast}" -> Natural phrasing: "${safeText}"`
         : `- "${safeText}"`;
-      const projected =
-        current.length +
-        exLines.join("\n").length +
-        line.length +
-        closingTag.length +
-        4;
-      if (projected <= MAX_STYLE_PROMPT_CHARS) {
-        exLines.push(line);
-        injectedExemplars++;
-      }
+      exemplarLines.push(line);
+      injectedExemplars++;
     }
-    if (injectedExemplars > 0) {
-      current = `${current}\n${exLines.join("\n")}`;
+  }
+  const exemplarBlock = injectedExemplars > 0 ? exemplarLines.join("\n") : "";
+
+  // Allocate exact remaining budget to `compileBasePrompt` so header + core + 2 exemplars + closingTag ALWAYS <= MAX_STYLE_PROMPT_CHARS!
+  const reservedForHeaderAndAnchors =
+    headerBlock.length + (exemplarBlock ? exemplarBlock.length + 1 : 0) + closingTag.length + 4;
+  const coreBudget = Math.max(400, MAX_STYLE_PROMPT_CHARS - reservedForHeaderAndAnchors);
+  const compiledCore = compileBasePrompt(blueprint, profile.manualOverridesMd, compileLang, coreBudget);
+
+  if (!compiledCore && injectedExemplars === 0) {
+    return { active: false, block: "", exemplarCount: 0 };
+  }
+
+  const parts = [headerBlock];
+  if (compiledCore) parts.push(compiledCore);
+  if (exemplarBlock) {
+    // Safety verify exemplarBlock still fits (drop 2nd only if extreme header edge case)
+    let candidate = `${parts.join("\n")}\n${exemplarBlock}\n${closingTag}`;
+    if (candidate.length > MAX_STYLE_PROMPT_CHARS && exemplarLines.length > 2) {
+      exemplarLines.pop();
+      injectedExemplars--;
+      candidate = `${parts.join("\n")}\n${exemplarLines.join("\n")}\n${closingTag}`;
+    }
+    if (candidate.length <= MAX_STYLE_PROMPT_CHARS) {
+      parts.push(exemplarLines.join("\n"));
+    } else {
+      injectedExemplars = 0;
     }
   }
 
-  const maxBody = MAX_STYLE_PROMPT_CHARS - closingTag.length - 1;
-  if (current.length > maxBody) {
-    current = truncateClean(current, maxBody);
+  // Never flatten newlines across multi-line block! Trim line-by-line only if somehow still over cap.
+  const finalLines = [...parts.join("\n").split("\n")];
+  while (finalLines.length > 2 && finalLines.join("\n").length + closingTag.length + 1 > MAX_STYLE_PROMPT_CHARS) {
+    finalLines.pop();
   }
-  const block = `${current}\n${closingTag}`;
+  const block = `${finalLines.join("\n")}\n${closingTag}`;
 
   return {
     active: true,
@@ -732,6 +874,7 @@ Your job is to study authentic human messages (many transcribed from raw voice n
      NEVER translate or upgrade Egyptian Arabic / colloquial words into Modern Standard Arabic (MSA)! Keep EVERY authentic dialectal word verbatim (e.g. keep "ده", "مش", "أوي", "بصراحة", "عشان", "يعني"). Any word-swapping MSA rewrite will be automatically rejected by our deterministic guard.
    - Pair each accepted exemplar with a short "generic_ai_contrast" showing how a stiff generic AI would say the same idea, so future models clearly see the contrast.
    - Mark "ide_safe": true ONLY for clean technical/reasoning samples safe to inject in a coding IDE (false for personal/private/emotional snippets).
+   - Return at most 6 highest-signal exemplars so the JSON response remains compact and never truncates.
    - List indices of low-signal, noisy, or non-user samples in "rejected_indices" instead of failing the batch.
 
 OUTPUT STRICT JSON ONLY (no prose outside JSON):
@@ -822,24 +965,27 @@ export function resolveUserAuthorizedStyleModel(
     userActiveModel?: string;
   }
 ): { providerId: string; model: string } | null {
-  const providerId =
-    opts.providerId?.trim() ||
-    styleCfg.syncProviderId?.trim() ||
-    opts.userActiveProviderId?.trim() ||
-    "";
-  const model =
-    opts.model?.trim() ||
-    styleCfg.syncModel?.trim() ||
-    opts.userActiveModel?.trim() ||
-    "";
+  // Resolve (providerId, model) as ATOMIC PAIRS per tier — NEVER mix Provider A with Model B!
+  let providerId = "";
+  let model = "";
+  let explicitlySelected = false;
+
+  if (opts.providerId?.trim()) {
+    providerId = opts.providerId.trim();
+    model = opts.model?.trim() || "";
+    explicitlySelected = true;
+  } else if (styleCfg.syncProviderId?.trim()) {
+    providerId = styleCfg.syncProviderId.trim();
+    model = styleCfg.syncModel?.trim() || "";
+    explicitlySelected = true;
+  } else if (opts.userActiveProviderId?.trim()) {
+    providerId = opts.userActiveProviderId.trim();
+    model = opts.userActiveModel?.trim() || "";
+  }
 
   if (!providerId) return null;
   // Never silently burn Cloudflare Workers AI 10k Neurons/day Free tier unless user EXPLICITLY selected it!
-  if (
-    (providerId === "workers_ai" || providerId === "cloudflare_ai") &&
-    !opts.providerId &&
-    styleCfg.syncProviderId !== providerId
-  ) {
+  if ((providerId === "workers_ai" || providerId === "cloudflare_ai") && !explicitlySelected) {
     return null;
   }
   return { providerId, model };
@@ -870,7 +1016,7 @@ export async function runStyleSyncPass(
   const nowIso = opts.nowIso ?? new Date().toISOString();
   const styleCfg = await getStyleConfig(store);
 
-  if (opts.mode === "daily" && !styleCfg.autoSyncDaily) {
+  if (opts.isCron && opts.mode === "daily" && !styleCfg.autoSyncDaily) {
     return {
       ok: true,
       status: "skipped",
@@ -911,18 +1057,20 @@ export async function runStyleSyncPass(
     lang: StyleLang;
     channel: StyleExemplarRecord["sourceChannel"];
     ts: string;
+    intakeId?: string;
+    episodeTs?: string;
   }
 
-  const samples: CandidateSample[] = [];
-  const consumedIntakeIds: string[] = [];
+  const episodeSamples: CandidateSample[] = [];
+  const intakeSamples: CandidateSample[] = [];
   let scannedEpisodeCount = 0;
-  let newestEpisodeTs = styleCfg.lastEpisodeWatermark;
+  let maxScannedEpisodeTs = styleCfg.lastEpisodeWatermark;
 
   if (opts.mode === "manual_seed") {
     for (const raw of (opts.seedSamples ?? []).slice(0, 20)) {
       const verdict = isAuthenticHumanSpeech(raw);
       if (!verdict.ok) continue;
-      samples.push({
+      episodeSamples.push({
         raw: verdict.cleaned,
         lang: detectStyleScript(verdict.cleaned),
         channel: "manual_seed",
@@ -932,96 +1080,102 @@ export async function runStyleSyncPass(
   } else if (opts.mode === "bootstrap") {
     const [recentEpsDesc, pendingIntake] = await Promise.all([
       store.listUserStyleEpisodes({ order: "desc", limit: 60 }),
-      store.listPendingStyleIntake(15),
+      store.listPendingStyleIntake(10),
     ]);
-    // Chronological order (oldest -> newest among the latest 60) so the analyst sees natural progression
-    const recentEps = recentEpsDesc.slice().reverse();
-    scannedEpisodeCount = recentEps.length;
-    for (const ep of recentEps) {
-      if (ep.ts > newestEpisodeTs) newestEpisodeTs = ep.ts;
+    scannedEpisodeCount = recentEpsDesc.length;
+    if (recentEpsDesc[0]?.ts && recentEpsDesc[0].ts > maxScannedEpisodeTs) {
+      maxScannedEpisodeTs = recentEpsDesc[0].ts;
+    }
+    // Collect the 18 NEWEST authentic episodes FIRST, then reverse to chronological order for the LLM!
+    for (const ep of recentEpsDesc) {
       const verdict = isAuthenticHumanSpeech(ep.content);
       if (!verdict.ok) continue;
-      samples.push({
+      episodeSamples.push({
         raw: verdict.cleaned,
         lang: detectStyleScript(verdict.cleaned),
         channel: ep.channel === "voice" ? "voice" : "pwa",
         ts: ep.ts,
+        episodeTs: ep.ts,
       });
-      if (samples.length >= 22) break;
+      if (episodeSamples.length >= 18) break;
     }
-    for (const item of pendingIntake) {
-      consumedIntakeIds.push(item.id);
-      if (samples.length < 28) {
-        samples.push({
-          raw: item.text,
-          lang: item.lang,
-          channel: "ide",
-          ts: item.createdAt,
-        });
-      }
+    episodeSamples.reverse();
+    for (const item of pendingIntake.slice(0, 6)) {
+      intakeSamples.push({
+        raw: item.text,
+        lang: item.lang,
+        channel: "ide",
+        ts: item.createdAt,
+        intakeId: item.id,
+      });
     }
   } else {
-    // Daily incremental pass
+    // Daily incremental pass — reserve fair slots (up to 18 episodes + up to 6 IDE intake items)
     const [newEps, pendingIntake] = await Promise.all([
       store.listUserStyleEpisodes({
         sinceTs: styleCfg.lastEpisodeWatermark,
         order: "asc",
         limit: 30,
       }),
-      store.listPendingStyleIntake(15),
+      store.listPendingStyleIntake(10),
     ]);
     scannedEpisodeCount = newEps.length;
     for (const ep of newEps) {
-      if (ep.ts > newestEpisodeTs) newestEpisodeTs = ep.ts;
+      if (ep.ts > maxScannedEpisodeTs) maxScannedEpisodeTs = ep.ts;
       const verdict = isAuthenticHumanSpeech(ep.content);
       if (!verdict.ok) continue;
-      samples.push({
+      episodeSamples.push({
         raw: verdict.cleaned,
         lang: detectStyleScript(verdict.cleaned),
         channel: ep.channel === "voice" ? "voice" : "pwa",
         ts: ep.ts,
+        episodeTs: ep.ts,
       });
     }
-    for (const item of pendingIntake) {
-      consumedIntakeIds.push(item.id);
-      samples.push({
+    for (const item of pendingIntake.slice(0, 6)) {
+      intakeSamples.push({
         raw: item.text,
         lang: item.lang,
         channel: "ide",
         ts: item.createdAt,
+        intakeId: item.id,
       });
     }
   }
 
+  // Merge with reserved IDE budget so overflow episodes NEVER silently starve `style_intake`!
+  const reservedIntake = intakeSamples.slice(0, 6);
+  const maxEpisodes = Math.max(1, 24 - reservedIntake.length);
+  const candidatePool: CandidateSample[] = [
+    ...episodeSamples.slice(0, maxEpisodes),
+    ...reservedIntake,
+  ];
   const minRequired = opts.mode === "manual_seed" ? 1 : opts.mode === "bootstrap" ? 2 : 3;
 
-  if (samples.length < minRequired) {
-    // Watermark Deadlock Prevention: advance watermark on noise-filled full batches or >48h stale rows!
+  if (candidatePool.length < minRequired) {
+    // Watermark Deadlock Prevention: ONLY advance on pure-noise full batches OR >48h when 0 genuine samples exist!
     const lastSyncAgeMs = styleCfg.lastSyncAt ? Date.parse(nowIso) - Date.parse(styleCfg.lastSyncAt) : Infinity;
-    const shouldAdvanceWatermark =
+    const isPureNoiseBatch =
       opts.mode === "daily" &&
-      newestEpisodeTs > styleCfg.lastEpisodeWatermark &&
-      (scannedEpisodeCount >= 30 || lastSyncAgeMs > 48 * 3_600_000);
+      maxScannedEpisodeTs > styleCfg.lastEpisodeWatermark &&
+      (scannedEpisodeCount >= 30 || (candidatePool.length === 0 && lastSyncAgeMs > 48 * 3_600_000));
 
-    if (shouldAdvanceWatermark) {
+    if (isPureNoiseBatch) {
       await saveStyleConfig(
         store,
         {
-          lastEpisodeWatermark: newestEpisodeTs,
+          lastEpisodeWatermark: maxScannedEpisodeTs,
           lastSyncAt: nowIso,
           lastSyncStatus: "skipped_noise_advanced_watermark",
         },
         nowIso
       );
     }
-    if (consumedIntakeIds.length > 0 && shouldAdvanceWatermark) {
-      await store.markStyleIntakeConsumed(consumedIntakeIds, nowIso);
-    }
     return {
       ok: true,
       status: "skipped",
-      reason: `insufficient_samples_${samples.length}_of_${minRequired}`,
-      samplesAnalyzed: samples.length,
+      reason: `insufficient_samples_${candidatePool.length}_of_${minRequired}`,
+      samplesAnalyzed: candidatePool.length,
       exemplarsAccepted: 0,
       exemplarsRejectedByGuard: 0,
     };
@@ -1032,24 +1186,34 @@ export async function runStyleSyncPass(
     ? parseBlueprint(activeProfile.blueprintJson)
     : createEmptyBlueprint();
 
-  const selectedSamples = samples.slice(0, 24);
-  const promptLines = [
+  // Build prompt dynamically within 12,000-char cap so NO sample is ever chopped mid-sentence!
+  const headerPart = [
     activeProfile
       ? `Existing Active Style Blueprint (v${activeProfile.version}, preserve strength and evolve gently):\n${activeProfile.blueprintJson}`
       : "Existing Active Style Blueprint: (none yet — cold-start creation)",
     "",
     "New Authentic User Samples (index: [lang|channel] text):",
-    ...selectedSamples.map((s, idx) => `${idx}: [${s.lang}|${s.channel}] ${s.raw}`),
-  ];
+  ].join("\n");
+
+  const selectedSamples: CandidateSample[] = [];
+  const sampleLines: string[] = [];
+  let promptLen = headerPart.length + 2;
+  for (const cand of candidatePool) {
+    const line = `${selectedSamples.length}: [${cand.lang}|${cand.channel}] ${cand.raw}`;
+    if (selectedSamples.length > 0 && promptLen + line.length + 1 > 11800) break;
+    selectedSamples.push(cand);
+    sampleLines.push(line);
+    promptLen += line.length + 1;
+  }
 
   let completion;
   try {
     // Interactive HTTP requests have unlimited wall-clock I/O time (75s); background Cron respects CF's 30s waitUntil cap (24s).
-    // Disable heavy reasoning (`thinkingLevel: "off"`) so Nemotron/Qwen3/Gemini/Claude output crisp JSON rapidly!
+    // Disable heavy reasoning (`thinkingLevel: "off"`) & use 3600 maxTokens so Arabic JSON never truncates!
     completion = await chatProvider.complete(
       [
         { role: "system", content: STYLE_EXTRACTOR_SYSTEM_PROMPT },
-        { role: "user", content: promptLines.join("\n").slice(0, 12000) },
+        { role: "user", content: `${headerPart}\n${sampleLines.join("\n")}` },
       ],
       {
         providerId: chosenModel.providerId,
@@ -1057,7 +1221,7 @@ export async function runStyleSyncPass(
         thinkingLevel: "off",
         strictProvider: true,
         temperature: 0.2,
-        maxTokens: 2000,
+        maxTokens: 3600,
         timeoutMs: opts.isCron ? 24000 : 75000,
       }
     );
@@ -1107,16 +1271,27 @@ export async function runStyleSyncPass(
       : []
   );
 
-  let exemplarsAccepted = 0;
-  let exemplarsRejectedByGuard = 0;
+  // Decide status BEFORE upserting exemplars so unapproved draft exemplars NEVER leak into live prompts!
+  const shouldActivateNow =
+    opts.mode === "bootstrap" ||
+    opts.mode === "manual_seed" ||
+    styleCfg.syncMode === "auto_unlocked";
 
-  for (const ex of (parsed.exemplars ?? []).slice(0, 10)) {
+  const profileId = generateUlid();
+
+  let exemplarsRejectedByGuard = 0;
+  const exemplarsToUpsert: StyleExemplarRecord[] = [];
+  const touchedLangs = new Set<StyleLang>();
+
+  for (const ex of (parsed.exemplars ?? []).slice(0, 8)) {
     const idx = Number(ex.sample_index);
     if (!Number.isInteger(idx) || idx < 0 || idx >= selectedSamples.length) continue;
     if (rejectedSet.has(idx)) continue;
 
     const orig = selectedSamples[idx];
-    const cleanedText = stripAllXmlTags(scrubStyleSecrets(String(ex.cleaned_text ?? ""))).trim();
+    const cleanedText = stripAllXmlTags(scrubStyleSecrets(String(ex.cleaned_text ?? "")))
+      .replace(/\s+/g, " ")
+      .trim();
     if (cleanedText.length < 20) continue;
 
     // HARD DIALECT GUARD: Reject any sneaky MSA word-swapping rewrite!
@@ -1127,6 +1302,7 @@ export async function runStyleSyncPass(
     }
 
     const contrast = stripAllXmlTags(scrubStyleSecrets(String(ex.generic_ai_contrast ?? "")))
+      .replace(/\s+/g, " ")
       .trim()
       .slice(0, 180);
     const lang: StyleLang =
@@ -1136,7 +1312,8 @@ export async function runStyleSyncPass(
       ? Math.max(0.1, Math.min(1, Number(ex.score)))
       : 0.85;
 
-    const { inserted } = await store.upsertStyleExemplar({
+    touchedLangs.add(lang);
+    exemplarsToUpsert.push({
       id: generateUlid(),
       originHash,
       lang,
@@ -1146,32 +1323,36 @@ export async function runStyleSyncPass(
       ideSafe: ex.ide_safe ? 1 : 0,
       lockedByUser: 0,
       score,
-      archived: 0,
-      archivedAt: null,
+      // Keep draft exemplars archived & linked to `draftProfileId` until approved (Zero-Leakage!)
+      archived: shouldActivateNow ? 0 : 1,
+      archivedAt: shouldActivateNow ? null : nowIso,
+      draftProfileId: shouldActivateNow ? null : profileId,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
-    if (inserted) exemplarsAccepted++;
   }
 
-  // Decide status: user-requested AUTO-UPDATE (`auto_unlocked`) activates immediately unless `review_draft` is selected
-  const shouldActivateNow =
-    opts.mode === "bootstrap" ||
-    opts.mode === "manual_seed" ||
-    styleCfg.syncMode === "auto_unlocked";
+  const { insertedCount: exemplarsAccepted } = await store.upsertStyleExemplarBatch(exemplarsToUpsert);
 
-  const nextVersion = await store.getNextStyleProfileVersion();
-  const profileId = generateUlid();
-  const basePrompt = compileBasePrompt(mergedBlueprint, manualOverridesMd, "ar_en");
+  // Enforce MAX_EXEMPLARS_PER_LANG via Zero-Delete auto-archival of lowest-scoring unlocked exemplars
+  if (shouldActivateNow && exemplarsAccepted > 0) {
+    for (const l of touchedLangs) {
+      await store.pruneExcessStyleExemplars(l, MAX_EXEMPLARS_PER_LANG, nowIso);
+    }
+  }
 
+  const basePrompt = compileBasePrompt(mergedBlueprint, manualOverridesMd, "bilingual");
   const newProfile: StyleProfileRecord = {
     id: profileId,
-    version: nextVersion,
-    status: shouldActivateNow ? "draft" : "draft",
+    version: 0, // Assigned atomically in SQL (`COALESCE(MAX(version), 0) + 1`)!
+    status: "draft",
     blueprintJson: JSON.stringify(mergedBlueprint),
     manualOverridesMd,
     basePrompt,
-    sourceSampleCount: (activeProfile?.sourceSampleCount ?? 0) + selectedSamples.length,
+    sourceSampleCount:
+      opts.mode === "bootstrap"
+        ? selectedSamples.length
+        : (activeProfile?.sourceSampleCount ?? 0) + selectedSamples.length,
     createdBy: opts.mode === "daily" ? "auto_sync" : "bootstrap",
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -1179,20 +1360,36 @@ export async function runStyleSyncPass(
     archivedAt: null,
   };
 
-  await store.insertStyleProfile(newProfile);
-  let finalProfile = newProfile;
+  const { version: actualVersion } = await store.insertStyleProfile(newProfile);
+  let finalProfile: StyleProfileRecord = { ...newProfile, version: actualVersion };
   if (shouldActivateNow) {
     const activated = await store.activateStyleProfile(profileId, nowIso);
     if (activated) finalProfile = activated;
   }
 
-  if (consumedIntakeIds.length > 0) {
-    await store.markStyleIntakeConsumed(consumedIntakeIds, nowIso);
+  // ONLY mark intake rows actually included in `selectedSamples` as consumed!
+  const consumedIds = selectedSamples
+    .map((s) => s.intakeId)
+    .filter((id): id is string => Boolean(id));
+  if (consumedIds.length > 0) {
+    await store.markStyleIntakeConsumed(consumedIds, nowIso);
   }
 
+  // ONLY advance watermark to the newest episode ACTUALLY processed (or maxScanned if all fit)!
+  const processedEpTs = selectedSamples
+    .map((s) => s.episodeTs)
+    .filter((ts): ts is string => Boolean(ts))
+    .sort()
+    .pop();
+  const allEpisodesProcessed =
+    episodeSamples.length <= maxEpisodes &&
+    selectedSamples.filter((s) => Boolean(s.episodeTs)).length === episodeSamples.length;
+  const candidateWatermark = allEpisodesProcessed
+    ? maxScannedEpisodeTs
+    : (processedEpTs ?? styleCfg.lastEpisodeWatermark);
   const nextWatermark =
-    newestEpisodeTs > styleCfg.lastEpisodeWatermark
-      ? newestEpisodeTs
+    candidateWatermark > styleCfg.lastEpisodeWatermark
+      ? candidateWatermark
       : styleCfg.lastEpisodeWatermark;
 
   await saveStyleConfig(
@@ -1204,7 +1401,7 @@ export async function runStyleSyncPass(
           : styleCfg.enabled,
       lastEpisodeWatermark: nextWatermark,
       lastSyncAt: nowIso,
-      lastSyncStatus: shouldActivateNow ? `activated_v${nextVersion}` : `draft_v${nextVersion}`,
+      lastSyncStatus: shouldActivateNow ? `activated_v${actualVersion}` : `draft_v${actualVersion}`,
     },
     nowIso
   );
@@ -1237,15 +1434,14 @@ export async function saveManualStyleEdit(
       ? stripAllXmlTags(scrubStyleSecrets(input.manualOverridesMd)).trim().slice(0, 1200)
       : (active?.manualOverridesMd ?? "");
 
-  const nextVersion = await store.getNextStyleProfileVersion();
   const id = generateUlid();
   const record: StyleProfileRecord = {
     id,
-    version: nextVersion,
+    version: 0, // Assigned atomically in SQL!
     status: "draft",
     blueprintJson: JSON.stringify(nextBp),
     manualOverridesMd: nextManual,
-    basePrompt: compileBasePrompt(nextBp, nextManual, "ar_en"),
+    basePrompt: compileBasePrompt(nextBp, nextManual, "bilingual"),
     sourceSampleCount: active?.sourceSampleCount ?? 0,
     createdBy: "user_edit",
     createdAt: nowIso,
@@ -1253,25 +1449,31 @@ export async function saveManualStyleEdit(
     archived: 0,
     archivedAt: null,
   };
-  await store.insertStyleProfile(record);
-  return (await store.activateStyleProfile(id, nowIso)) ?? record;
+  const { version } = await store.insertStyleProfile(record);
+  const activated = await store.activateStyleProfile(id, nowIso);
+  return activated ?? { ...record, version };
 }
 
-/** 1-click "Too much / Off-voice" feedback button: prepends a hard anti-pattern to `manual_overrides_md` (newest first!). */
+/** 1-click "Too much / Off-voice" feedback button: prepends a sanitized anti-pattern to `manual_overrides_md` (newest first!). */
 export async function appendOffVoiceFeedback(
   store: MemoryStore,
   feedback: string,
   nowIso = new Date().toISOString()
 ): Promise<StyleProfileRecord> {
-  const cleanRule = stripAllXmlTags(scrubStyleSecrets(feedback)).trim().slice(0, 220);
+  const cleanRule = stripAllXmlTags(scrubStyleSecrets(feedback))
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 220);
+  if (cleanRule.length < 4) {
+    throw new Error("Feedback must contain at least 4 readable characters after sanitization.");
+  }
   const active = await store.getActiveStyleProfile();
   const existingManual = (active?.manualOverridesMd ?? "").trim();
+  if (active && existingManual.toLowerCase().includes(cleanRule.toLowerCase())) {
+    return active; // Avoid creating redundant duplicate profile versions!
+  }
   const bullet = `- Avoid: ${cleanRule}`;
-  const combined = existingManual
-    ? existingManual.includes(cleanRule)
-      ? existingManual
-      : `${bullet}\n${existingManual}`
-    : bullet;
+  const combined = existingManual ? `${bullet}\n${existingManual}` : bullet;
 
   return saveManualStyleEdit(store, { manualOverridesMd: combined }, nowIso);
 }
@@ -1392,15 +1594,18 @@ export function renderStyleProfileMarkdown(
     bp.locked_fields.length > 0 ? `- ${bp.locked_fields.join(", ")}` : "- (none)",
     "",
     "## User Manual Overrides (Never Overwritten by Auto-Sync)",
-    profile.manualOverridesMd.trim() || "(none)",
+    stripAllXmlTags(scrubStyleSecrets(profile.manualOverridesMd)).trim() || "(none)",
     "",
     "## Verified Voice-Cleaned Exemplars (Scrubbed)",
     ...(exemplars.length > 0
-      ? exemplars.slice(0, 16).map(
-          (e) =>
-            `- [${e.lang} | ${e.sourceChannel}${e.ideSafe ? " | ide_safe" : ""}${e.lockedByUser ? " | locked" : ""}] "${e.cleanedText}"` +
-            (e.genericAiContrast ? ` (Avoid generic AI: "${e.genericAiContrast}")` : "")
-        )
+      ? exemplars.slice(0, 24).map((e) => {
+          const safeClean = stripAllXmlTags(scrubStyleSecrets(e.cleanedText)).trim();
+          const safeContrast = stripAllXmlTags(scrubStyleSecrets(e.genericAiContrast)).trim();
+          return (
+            `- [${e.lang} | ${e.sourceChannel}${e.ideSafe ? " | ide_safe" : ""}${e.lockedByUser ? " | locked" : ""}] "${safeClean}"` +
+            (safeContrast ? ` (Avoid generic AI: "${safeContrast}")` : "")
+          );
+        })
       : ["- (none)"]),
   ];
   return lines.join("\n").trim() + "\n";

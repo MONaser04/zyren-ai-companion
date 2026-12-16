@@ -816,9 +816,6 @@
             body: JSON.stringify({ feedback: note.trim() }),
           });
           showToast("Locked into your Voice Guardrails.");
-          if (state.currentView === "voice") {
-            await loadVoiceStyleView();
-          }
         } catch (err) {
           showToast(err.message);
         }
@@ -3705,9 +3702,9 @@
       const samples = raw
         .split(/\r?\n\s*\r?\n/)
         .map((s) => s.trim())
-        .filter((s) => s.length >= 16);
+        .filter((s) => s.length >= 24 && s.split(/\s+/).filter(Boolean).length >= 4);
       if (samples.length === 0) {
-        showToast("Paste at least 1 authentic message (16+ chars) first.");
+        showToast("Paste at least 1 authentic message (24+ chars and 4+ words) first.");
         return;
       }
       const btn = el("btn-voice-seed");
@@ -3726,11 +3723,15 @@
             autoEnable: true,
           }),
         });
-        el("voice-seed-input").value = "";
-        showToast(
-          `Voice Profile v${res.profile?.version} ready (${res.exemplarsAccepted} exemplars verified by Dialect Guard).`
-        );
-        await loadVoiceStyleView();
+        if (res.status === "skipped") {
+          showToast(`Skipped: ${res.reason || "No qualifying human speech samples found."}`);
+        } else {
+          el("voice-seed-input").value = "";
+          showToast(
+            `Voice Profile v${res.profile?.version ?? "?"} ready (${res.exemplarsAccepted ?? 0} exemplars verified by Dialect Guard).`
+          );
+          await loadVoiceStyleView();
+        }
       } catch (err) {
         showToast(err.message);
         await loadVoiceStyleView().catch(() => {});
@@ -3767,7 +3768,7 @@
     el("btn-voice-save-profile").addEventListener("click", saveManualProfile);
     el("btn-voice-save-bp").addEventListener("click", saveManualProfile);
 
-    el("btn-voice-preview").addEventListener("click", async () => {
+    const runVoicePreview = async () => {
       const prompt = el("voice-preview-input").value.trim();
       if (prompt.length < 4) {
         showToast("Enter a sample question to preview.");
@@ -3795,11 +3796,26 @@
         clearNode(styledBox);
         renderSafeMarkdown(baseBox, res.baselineReply || "(empty)");
         renderSafeMarkdown(styledBox, res.styledReply || "(empty)");
+        if (res.styleBlockUsed) {
+          const compiledPre = el("voice-compiled-pre");
+          const compiledSum = el("voice-compiled-summary");
+          if (compiledPre) compiledPre.textContent = res.styleBlockUsed;
+          if (compiledSum) {
+            compiledSum.textContent = `Inspect Exact Compiled Style Prompt Sent to AI (${res.styleBlockUsed.length} / 2,200 chars)`;
+          }
+        }
       } catch (err) {
         showToast(err.message);
       } finally {
         btn.disabled = false;
         btn.textContent = origLabel;
+      }
+    };
+    el("btn-voice-preview").addEventListener("click", runVoicePreview);
+    el("voice-preview-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        void runVoicePreview();
       }
     });
   }

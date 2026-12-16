@@ -147,6 +147,7 @@ export interface StyleExemplarRecord {
   score: number;
   archived: number;
   archivedAt?: string | null;
+  draftProfileId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -274,7 +275,7 @@ export interface MemoryStore {
   }): Promise<StyleProfileRecord[]>;
   listStyleProfilesSince(sinceIso: string, limit: number): Promise<StyleProfileRecord[]>;
   getNextStyleProfileVersion(): Promise<number>;
-  insertStyleProfile(profile: StyleProfileRecord): Promise<void>;
+  insertStyleProfile(profile: StyleProfileRecord): Promise<{ version: number }>;
   activateStyleProfile(profileId: string, nowIso: string): Promise<StyleProfileRecord | null>;
   updateStyleProfileStatus(
     profileId: string,
@@ -282,6 +283,8 @@ export interface MemoryStore {
     nowIso: string
   ): Promise<StyleProfileRecord | null>;
   upsertStyleExemplar(exemplar: StyleExemplarRecord): Promise<{ inserted: boolean }>;
+  upsertStyleExemplarBatch(exemplars: StyleExemplarRecord[]): Promise<{ insertedCount: number }>;
+  pruneExcessStyleExemplars(lang: StyleLang, maxActive: number, nowIso: string): Promise<number>;
   listStyleExemplars(opts?: {
     lang?: StyleLang;
     ideSafeOnly?: boolean;
