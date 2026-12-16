@@ -550,12 +550,14 @@ export async function buildVoiceStylePrompt(
     headerRules.push(
       intensityLine,
       "Precedence: <top_rules>, formatting rules (e.g. RTL/summary), technical rigor, and explicit user instructions ALWAYS override style.",
+      "Depth & rigor: NEVER reduce technical depth, completeness, or detail just to sound casual; deliver full substance in the user's natural voice.",
       "Formatting freedom: Avoid raw voice-transcript flaws (missing punctuation/quotes/run-on clauses). Format cleanly in your own natural way; apply voice ONLY to prose explanations, NEVER to code, identifiers, or tool calls."
     );
   } else {
     headerRules.push(
       intensityLine,
       "Precedence: <top_rules> and explicit user instructions ALWAYS override style.",
+      "Depth & rigor: NEVER reduce technical depth, completeness, or detail just to sound casual; match the full substance of the question while speaking in the user's natural voice.",
       "Formatting freedom: Avoid raw voice-transcript flaws (missing punctuation/quotes/run-on clauses). Organize replies naturally in your own clean way; match ONLY conversational voice, tone, vocabulary, and rhythm.",
       "Storage rule: Apply voice ONLY inside <reply>; keep <facts> and <memory_ops> strictly in Canonical English JSON."
     );
@@ -1244,7 +1246,7 @@ export async function previewStyleComparison(
   });
 
   const baseSys =
-    "You are a helpful AI assistant. Reply concisely and clearly in the exact language of the user's message.";
+    "You are a helpful AI assistant. Reply clearly and thoroughly in the exact language of the user's message.";
   const styledSys = styled.block ? `${baseSys}\n\n${styled.block}` : baseSys;
 
   const [baseRes, styledRes] = await Promise.all([
@@ -1259,7 +1261,7 @@ export async function previewStyleComparison(
         thinkingLevel: "off",
         strictProvider: Boolean(opts.providerId),
         temperature: 0.4,
-        maxTokens: 550,
+        maxTokens: 1200,
         timeoutMs: 60000,
       }
     ),
@@ -1274,7 +1276,7 @@ export async function previewStyleComparison(
         thinkingLevel: "off",
         strictProvider: Boolean(opts.providerId),
         temperature: 0.4,
-        maxTokens: 550,
+        maxTokens: 1200,
         timeoutMs: 60000,
       }
     ),

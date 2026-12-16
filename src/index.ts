@@ -51,6 +51,7 @@ import { D1MemoryStore } from "./store_d1";
 import {
   appendOffVoiceFeedback,
   buildVoiceStylePrompt,
+  detectStyleScript,
   getStyleConfig,
   parseBlueprint,
   previewStyleComparison,
@@ -58,6 +59,9 @@ import {
   runStyleSyncPass,
   saveManualStyleEdit,
   saveStyleConfig,
+  scrubStyleSecrets,
+  sha256Hex,
+  stripAllXmlTags,
   type StyleBlueprint,
   type StyleConfig,
 } from "./style";
@@ -1511,6 +1515,58 @@ export default {
           if (!rejected) return jsonResponse({ error: "Style profile not found." }, 404);
           ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
           return jsonResponse({ ok: true, profile: rejected });
+        }
+
+        // POST /api/style/exemplars — Direct curated exemplar import (scrubbed, XML-stripped, zero LLM quota!)
+        if (path === "/api/style/exemplars" && request.method === "POST") {
+          const body = await parseJsonBody<{
+            exemplars?: Array<{
+              cleanedText?: string;
+              genericAiContrast?: string;
+              lang?: "ar_en" | "en" | "other";
+              sourceChannel?: "pwa" | "voice" | "ide" | "manual_seed";
+              ideSafe?: boolean;
+              lockedByUser?: boolean;
+              score?: number;
+            }>;
+          }>(request);
+          const list = Array.isArray(body?.exemplars) ? body.exemplars.slice(0, 20) : [];
+          if (list.length === 0) {
+            return jsonResponse({ error: "Provide a non-empty 'exemplars' array." }, 400);
+          }
+          let insertedCount = 0;
+          for (const item of list) {
+            const cleanedText = stripAllXmlTags(scrubStyleSecrets(String(item?.cleanedText ?? ""))).trim().slice(0, 320);
+            if (cleanedText.length < 16) continue;
+            const contrast = stripAllXmlTags(scrubStyleSecrets(String(item?.genericAiContrast ?? ""))).trim().slice(0, 180);
+            const lang = item?.lang === "ar_en" || item?.lang === "en" ? item.lang : detectStyleScript(cleanedText);
+            const ch =
+              item?.sourceChannel === "pwa" ||
+              item?.sourceChannel === "voice" ||
+              item?.sourceChannel === "ide" ||
+              item?.sourceChannel === "manual_seed"
+                ? item.sourceChannel
+                : "manual_seed";
+            const originHash = await sha256Hex(cleanedText.toLowerCase());
+            const res = await store.upsertStyleExemplar({
+              id: generateUlid(),
+              originHash,
+              lang,
+              sourceChannel: ch,
+              cleanedText,
+              genericAiContrast: contrast,
+              ideSafe: item?.ideSafe ? 1 : 0,
+              lockedByUser: item?.lockedByUser ? 1 : 0,
+              score: Number.isFinite(Number(item?.score)) ? Math.max(0.1, Math.min(1, Number(item?.score))) : 0.92,
+              archived: 0,
+              archivedAt: null,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+            if (res.inserted) insertedCount++;
+          }
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, insertedCount });
         }
 
         // PATCH /api/style/exemplars/:id — Toggle ideSafe / lockedByUser / archived or edit exemplar
