@@ -455,22 +455,23 @@ export function compileBasePrompt(
 ): string {
   const traits = blueprint[lang].voice_summary ? blueprint[lang] : blueprint.ar_en.voice_summary ? blueprint.ar_en : blueprint.en;
   const lines: string[] = [];
-  if (traits.voice_summary) lines.push(`Voice: ${traits.voice_summary.slice(0, 115)}`);
-  if (traits.tone_rhythm) lines.push(`Tone: ${traits.tone_rhythm.slice(0, 85)}`);
+  if (traits.voice_summary) lines.push(`Voice: ${traits.voice_summary.slice(0, 110)}`);
+  if (traits.tone_rhythm) lines.push(`Tone: ${traits.tone_rhythm.slice(0, 80)}`);
   if (traits.lexical_habits.length > 0) {
-    lines.push(`Cues: ${traits.lexical_habits.slice(0, 4).join("; ").slice(0, 95)}`);
-  }
-  const anti = Array.from(new Set([...traits.anti_patterns, ...blueprint.global_anti_patterns])).slice(0, 2);
-  if (anti.length > 0) {
-    lines.push(`Avoid: ${anti.join("; ").slice(0, 120)}`);
+    lines.push(`Cues: ${traits.lexical_habits.slice(0, 4).join("; ").slice(0, 85)}`);
   }
   const safeManual = stripAllXmlTags(scrubStyleSecrets(manualOverridesMd))
     .replace(/\s+/g, " ")
     .trim();
   if (safeManual) {
-    lines.push(`Locked: ${safeManual.slice(0, 140)}`);
+    lines.push(`Locked: ${safeManual.slice(0, 165)}`);
+  } else {
+    const anti = Array.from(new Set([...traits.anti_patterns, ...blueprint.global_anti_patterns])).slice(0, 2);
+    if (anti.length > 0) {
+      lines.push(`Avoid: ${anti.join("; ").slice(0, 130)}`);
+    }
   }
-  return lines.join("\n").slice(0, 480);
+  return lines.join("\n").slice(0, 500);
 }
 
 /**
@@ -556,7 +557,7 @@ export async function buildVoiceStylePrompt(
   } else {
     headerRules.push(
       intensityLine,
-      "Precedence: <top_rules> & user instructions win.",
+      "Precedence: <top_rules> & user instructions win. Speak TO the user in 2nd person (never copy 1st-person pronouns from samples).",
       "Neutrality: Keep your natural reply length, depth & clean formatting unchanged (neither shorter nor longer). Avoid raw voice-transcript flaws; change ONLY conversational phrasing & tone.",
       "Storage: Apply voice inside <reply> only; keep <facts>/<memory_ops> in Canonical English JSON."
     );
