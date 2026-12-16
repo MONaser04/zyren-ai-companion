@@ -3352,6 +3352,13 @@
     setChBtn("btn-ch-mcp", Boolean(cfg.channels?.mcp));
 
     el("voice-manual-overrides").value = active?.manualOverridesMd || "";
+    const compiledBlock = data.compiledPreviewBlock || "(No active style prompt yet)";
+    const compiledPre = el("voice-compiled-pre");
+    const compiledSum = el("voice-compiled-summary");
+    if (compiledPre) compiledPre.textContent = compiledBlock;
+    if (compiledSum) {
+      compiledSum.textContent = `Inspect Exact Compiled Style Prompt Sent to AI (${(data.compiledPreviewBlock || "").length} / 2,200 chars)`;
+    }
     renderBpLangFields();
     renderVoiceExemplars(data.exemplars || []);
     renderVoiceHistory(data.history || []);

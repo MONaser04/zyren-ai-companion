@@ -1680,7 +1680,7 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
 
     await saveStyleConfig(store, { enabled: true }, "2026-12-16T05:01:00.000Z");
 
-    // 1. PWA prompt obeys <= 1400 chars, formatting freedom & Canonical English <facts> safety
+    // 1. PWA prompt obeys <= MAX_STYLE_PROMPT_CHARS, preserves BOTH manual rules AND anti-patterns AND both exemplars!
     const pwaStyle = await buildVoiceStylePrompt(store, {
       channel: "pwa",
       userMessage: "إيه رأيك في الخطة دي؟",
@@ -1689,6 +1689,21 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
     expect(pwaStyle.block.length).toBeLessThanOrEqual(MAX_STYLE_PROMPT_CHARS);
     expect(pwaStyle.block).toContain("Avoid raw voice-transcript flaws");
     expect(pwaStyle.block).toContain("Canonical English JSON");
+    expect(pwaStyle.block).toContain("Hard rules:");
+    expect(pwaStyle.block).toContain("Stay grounded");
+    expect(pwaStyle.block).toContain("Avoid:");
+    expect(pwaStyle.block).toContain("Stiff MSA filler");
+    expect(pwaStyle.exemplarCount).toBe(2);
+
+    // 1b. Preview channel MUST NOT leak `<facts>` / `<reply>` XML storage directives!
+    const previewStyle = await buildVoiceStylePrompt(store, {
+      channel: "preview",
+      userMessage: "إيه رأيك في الخطة دي؟",
+    });
+    expect(previewStyle.active).toBe(true);
+    expect(previewStyle.block).not.toContain("Canonical English JSON");
+    expect(previewStyle.block).not.toContain("<facts>");
+    expect(previewStyle.exemplarCount).toBe(2);
 
     // 2. Coding IDE is OPT-IN by default -> NOT injected when ideHooks is false!
     const ideOff = await buildHarnessContext(store, semantic, config, {

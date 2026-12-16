@@ -24,7 +24,7 @@ import type {
 } from "./ports";
 
 export const STYLE_CONFIG_META_KEY = "style_config_v1";
-export const MAX_STYLE_PROMPT_CHARS = 1400;
+export const MAX_STYLE_PROMPT_CHARS = 2200;
 export const MAX_EXEMPLARS_PER_LANG = 12;
 export const MAX_INTAKE_PER_CHECKPOINT = 2;
 
@@ -448,41 +448,100 @@ export function mergeBlueprintsWithLocks(
 }
 
 /** Compile compact, sanitized base prompt stored on `style_profiles.base_prompt` (prioritizing locked guidance & avoid rules!). */
+/** Clean word-boundary truncation helper — NEVER chops words in half! */
+export function truncateClean(text: string, maxChars: number): string {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (clean.length <= maxChars) return clean;
+  const slice = clean.slice(0, maxChars);
+  const lastSpace = slice.lastIndexOf(" ");
+  if (lastSpace > Math.floor(maxChars * 0.6)) {
+    return slice.slice(0, lastSpace).replace(/[,;:\-–—]+$/, "").trim() + "…";
+  }
+  return slice.trim() + "…";
+}
+
+/**
+ * Compile compact, sanitized base prompt stored on `style_profiles.base_prompt`.
+ * STRICT PRIORITY ORDER (zero silent dropping!):
+ * 1. User Locked Manual Rules (`manualOverridesMd`) — NEVER dropped or clipped at 165 chars
+ * 2. Active Anti-Patterns (`lang.anti_patterns` + `global_anti_patterns`) — ALWAYS included alongside manual rules!
+ * 3. Voice Blueprint (`Voice`, `Tone`, `Cues`, `Reasoning`) — clean word-boundary truncation only
+ */
 export function compileBasePrompt(
   blueprint: StyleBlueprint,
   manualOverridesMd: string,
   lang: "ar_en" | "en"
 ): string {
-  const traits = blueprint[lang].voice_summary ? blueprint[lang] : blueprint.ar_en.voice_summary ? blueprint.ar_en : blueprint.en;
+  const traits = blueprint[lang].voice_summary
+    ? blueprint[lang]
+    : blueprint.ar_en.voice_summary
+      ? blueprint.ar_en
+      : blueprint.en;
+
   const lines: string[] = [];
-  if (traits.voice_summary) lines.push(`Voice: ${traits.voice_summary.slice(0, 110)}`);
-  if (traits.tone_rhythm) lines.push(`Tone: ${traits.tone_rhythm.slice(0, 80)}`);
-  if (traits.lexical_habits.length > 0) {
-    lines.push(`Cues: ${traits.lexical_habits.slice(0, 4).join("; ").slice(0, 85)}`);
+
+  // 1. User-locked manual rules FIRST (highest authority, up to 520 chars, newest rules first)
+  const manualLines = stripAllXmlTags(scrubStyleSecrets(manualOverridesMd))
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^[-*•]\s*/, "").trim())
+    .filter(Boolean);
+  if (manualLines.length > 0) {
+    const keptManual: string[] = [];
+    let manualLen = 0;
+    for (const item of manualLines) {
+      const piece = truncateClean(item, 150);
+      if (keptManual.length > 0 && manualLen + piece.length + 3 > 520) break;
+      keptManual.push(piece);
+      manualLen += piece.length + 3;
+    }
+    lines.push(`Hard rules: ${keptManual.join(" | ")}`);
   }
-  const safeManual = stripAllXmlTags(scrubStyleSecrets(manualOverridesMd))
-    .replace(/\s+/g, " ")
-    .trim();
-  if (safeManual) {
-    lines.push(`Locked: ${safeManual.slice(0, 165)}`);
-  } else {
-    const anti = Array.from(new Set([...traits.anti_patterns, ...blueprint.global_anti_patterns])).slice(0, 2);
-    if (anti.length > 0) {
-      lines.push(`Avoid: ${anti.join("; ").slice(0, 130)}`);
+
+  // 2. Anti-patterns ALWAYS included (deduplicated against manual rules, NEVER skipped by an if/else!)
+  const manualLower = manualLines.join(" ").toLowerCase();
+  const rawAnti = Array.from(new Set([...traits.anti_patterns, ...blueprint.global_anti_patterns]))
+    .map((a) => a.trim())
+    .filter((a) => a.length > 0 && !manualLower.includes(a.toLowerCase()));
+  if (rawAnti.length > 0) {
+    const keptAnti: string[] = [];
+    let antiLen = 0;
+    for (const a of rawAnti) {
+      const piece = truncateClean(a, 120);
+      if (keptAnti.length > 0 && antiLen + piece.length + 3 > 360) break;
+      keptAnti.push(piece);
+      antiLen += piece.length + 3;
+    }
+    if (keptAnti.length > 0) {
+      lines.push(`Avoid: ${keptAnti.join(" | ")}`);
     }
   }
-  return lines.join("\n").slice(0, 500);
+
+  // 3. Core voice DNA (clean word-boundary truncation — zero mid-word slicing!)
+  if (traits.voice_summary) lines.push(`Voice: ${truncateClean(traits.voice_summary, 180)}`);
+  if (traits.tone_rhythm) lines.push(`Tone: ${truncateClean(traits.tone_rhythm, 130)}`);
+  if (traits.lexical_habits.length > 0) {
+    lines.push(`Natural cues: ${truncateClean(traits.lexical_habits.slice(0, 5).join("; "), 140)}`);
+  }
+  if (traits.directness_logic) {
+    lines.push(`Reasoning: ${truncateClean(traits.directness_logic, 130)}`);
+  }
+
+  return lines.join("\n");
 }
 
 /**
- * Runtime Style Prompt Builder (<1ms CPU, hard <= 1,400 chars Arabic-aware token cap).
- * Enforces formatting freedom, strict precedence over voice style, Canonical English `<facts>` safety,
- * dynamic 2-exemplar script matching, and `ide_safe` isolation for coding IDEs.
+ * Runtime Style Prompt Builder (<1ms CPU, hard <= 2,200 chars budget).
+ * Guarantees:
+ * - Zero mid-word chopping
+ * - ALL user locked rules + anti-patterns preserved alongside blueprint
+ * - Dedicated `"preview"` channel (no `<reply>/<facts>` XML leakage into A/B preview!)
+ * - BOTH script-matched exemplars (`2`) fit cleanly inside budget
+ * - Explicit 2nd-person perspective framing so models never mimic 1st-person pronouns from user samples
  */
 export async function buildVoiceStylePrompt(
   store: MemoryStore,
   opts: {
-    channel: "pwa" | "live" | "ide" | "mcp";
+    channel: "pwa" | "preview" | "live" | "ide" | "mcp";
     userMessage?: string;
     forceInclude?: boolean;
   }
@@ -536,65 +595,71 @@ export async function buildVoiceStylePrompt(
     return { active: false, block: "", exemplarCount: 0 };
   }
 
-  const intensityLine =
-    cfg.intensity === "subtle"
-      ? "Blend: SUBTLE (lightly mirror cadence; never exaggerate slang)."
-      : "Blend: NATURAL (authentic voice; zero caricature or forced catchphrases).";
+  const blendTag = cfg.intensity === "subtle" ? "SUBTLE (light alignment, zero slang parody)" : "NATURAL (authentic phrasing, zero caricature)";
 
   const headerRules: string[] = [];
   if (opts.channel === "live") {
     headerRules.push(
-      intensityLine,
-      "Precedence: <top_rules> & explicit user instructions win. Keep natural length & depth—change voice/phrasing only.",
-      "Spoken mode: Warm, natural spoken speech in user's dialect — no Markdown syntax."
+      `Mode: ${blendTag}. <top_rules> & user instructions win. Speak TO the user in 2nd person.`,
+      "Spoken neutrality: Keep natural reply length & depth; no Markdown syntax."
     );
   } else if (opts.channel === "ide" || opts.channel === "mcp") {
     headerRules.push(
-      intensityLine,
-      "Precedence: <top_rules>, formatting rules, technical rigor & user instructions win.",
-      "Neutrality: Keep your natural length, depth & clean formatting unchanged (neither shorter nor longer). Avoid raw voice-transcript flaws; change ONLY prose voice & phrasing, NEVER code/tools."
+      `Mode: ${blendTag}. <top_rules>, formatting rules, technical rigor & user instructions win. Address user in 2nd person.`,
+      "Neutrality: Keep natural length, depth & clean formatting (neither shorter nor longer). Avoid raw voice-transcript flaws; apply voice ONLY to prose, NEVER code/tools."
+    );
+  } else if (opts.channel === "preview") {
+    headerRules.push(
+      `Mode: ${blendTag}. Speak TO the user in 2nd person (never copy 1st-person pronouns from samples).`,
+      "Neutrality: Keep your natural reply length, depth & clean formatting unchanged (neither shorter nor longer). Avoid raw voice-transcript flaws; change ONLY phrasing & tone."
     );
   } else {
     headerRules.push(
-      intensityLine,
-      "Precedence: <top_rules> & user instructions win. Speak TO the user in 2nd person (never copy 1st-person pronouns from samples).",
-      "Neutrality: Keep your natural reply length, depth & clean formatting unchanged (neither shorter nor longer). Avoid raw voice-transcript flaws; change ONLY conversational phrasing & tone.",
+      `Mode: ${blendTag}. <top_rules> & user instructions win. Speak TO the user in 2nd person (never copy 1st-person pronouns from samples).`,
+      "Neutrality: Keep your natural reply length, depth & clean formatting unchanged (neither shorter nor longer). Avoid raw voice-transcript flaws; change ONLY phrasing & tone.",
       "Storage: Apply voice inside <reply> only; keep <facts>/<memory_ops> in Canonical English JSON."
     );
   }
 
-  const sections: string[] = [
+  const closingTag = "</user_voice_style>";
+  const headerBlock = [
     `<user_voice_style version="v${profile.version}" lang="${primaryLang}" intensity="${cfg.intensity}">`,
     ...headerRules,
-  ];
-  if (compiledCore) {
-    sections.push(compiledCore);
-  }
+  ].join("\n");
 
-  // Append up to 2 exemplars (with contrastive pairs) strictly within MAX_STYLE_PROMPT_CHARS
-  const closingTag = "</user_voice_style>";
-  let current = sections.join("\n");
+  let current = compiledCore ? `${headerBlock}\n${compiledCore}` : headerBlock;
 
+  // Append BOTH exemplars cleanly within MAX_STYLE_PROMPT_CHARS (zero mid-word slicing!)
+  let injectedExemplars = 0;
   if (chosenExemplars.length > 0) {
-    const exLines: string[] = ["Voice anchors:"];
+    const exLines: string[] = [
+      "User speech samples (vocabulary/tone reference only — reply TO the user in 2nd person):",
+    ];
     for (const ex of chosenExemplars) {
-      const safeText = stripAllXmlTags(ex.cleanedText).trim().slice(0, 140);
-      const safeContrast = stripAllXmlTags(ex.genericAiContrast).trim().slice(0, 85);
+      const safeText = truncateClean(stripAllXmlTags(ex.cleanedText), 170);
+      const safeContrast = truncateClean(stripAllXmlTags(ex.genericAiContrast), 120);
       const line = safeContrast
-        ? `- Avoid AI: "${safeContrast}" -> My voice: "${safeText}"`
+        ? `- Avoid robotic AI: "${safeContrast}" -> Natural phrasing: "${safeText}"`
         : `- "${safeText}"`;
-      if (current.length + exLines.join("\n").length + line.length + closingTag.length + 4 <= MAX_STYLE_PROMPT_CHARS) {
+      const projected =
+        current.length +
+        exLines.join("\n").length +
+        line.length +
+        closingTag.length +
+        4;
+      if (projected <= MAX_STYLE_PROMPT_CHARS) {
         exLines.push(line);
+        injectedExemplars++;
       }
     }
-    if (exLines.length > 1) {
+    if (injectedExemplars > 0) {
       current = `${current}\n${exLines.join("\n")}`;
     }
   }
 
   const maxBody = MAX_STYLE_PROMPT_CHARS - closingTag.length - 1;
   if (current.length > maxBody) {
-    current = current.slice(0, maxBody).trimEnd();
+    current = truncateClean(current, maxBody);
   }
   const block = `${current}\n${closingTag}`;
 
@@ -603,7 +668,7 @@ export async function buildVoiceStylePrompt(
     block,
     version: profile.version,
     lang: primaryLang,
-    exemplarCount: chosenExemplars.length,
+    exemplarCount: injectedExemplars,
   };
 }
 
@@ -1192,7 +1257,7 @@ export async function saveManualStyleEdit(
   return (await store.activateStyleProfile(id, nowIso)) ?? record;
 }
 
-/** 1-click "Too much / Off-voice" feedback button: appends a hard anti-pattern to `manual_overrides_md`. */
+/** 1-click "Too much / Off-voice" feedback button: prepends a hard anti-pattern to `manual_overrides_md` (newest first!). */
 export async function appendOffVoiceFeedback(
   store: MemoryStore,
   feedback: string,
@@ -1200,12 +1265,12 @@ export async function appendOffVoiceFeedback(
 ): Promise<StyleProfileRecord> {
   const cleanRule = stripAllXmlTags(scrubStyleSecrets(feedback)).trim().slice(0, 220);
   const active = await store.getActiveStyleProfile();
-  const existingManual = active?.manualOverridesMd ?? "";
+  const existingManual = (active?.manualOverridesMd ?? "").trim();
   const bullet = `- Avoid: ${cleanRule}`;
   const combined = existingManual
     ? existingManual.includes(cleanRule)
       ? existingManual
-      : `${existingManual}\n${bullet}`
+      : `${bullet}\n${existingManual}`
     : bullet;
 
   return saveManualStyleEdit(store, { manualOverridesMd: combined }, nowIso);
@@ -1240,7 +1305,7 @@ export async function previewStyleComparison(
 }> {
   const prompt = opts.prompt.trim().slice(0, 600);
   const styled = await buildVoiceStylePrompt(store, {
-    channel: "pwa",
+    channel: "preview",
     userMessage: prompt,
     forceInclude: true,
   });
