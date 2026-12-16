@@ -447,7 +447,7 @@ export function mergeBlueprintsWithLocks(
   };
 }
 
-/** Compile compact, sanitized base prompt stored on `style_profiles.base_prompt`. */
+/** Compile compact, sanitized base prompt stored on `style_profiles.base_prompt` (prioritizing locked guidance & avoid rules!). */
 export function compileBasePrompt(
   blueprint: StyleBlueprint,
   manualOverridesMd: string,
@@ -455,21 +455,22 @@ export function compileBasePrompt(
 ): string {
   const traits = blueprint[lang].voice_summary ? blueprint[lang] : blueprint.ar_en.voice_summary ? blueprint.ar_en : blueprint.en;
   const lines: string[] = [];
-  if (traits.voice_summary) lines.push(`Voice: ${traits.voice_summary}`);
-  if (traits.tone_rhythm) lines.push(`Tone & rhythm: ${traits.tone_rhythm}`);
-  if (traits.directness_logic) lines.push(`Reasoning flow: ${traits.directness_logic}`);
+  if (traits.voice_summary) lines.push(`Voice: ${traits.voice_summary.slice(0, 140)}`);
+  if (traits.tone_rhythm) lines.push(`Tone: ${traits.tone_rhythm.slice(0, 110)}`);
   if (traits.lexical_habits.length > 0) {
-    lines.push(`Natural phrasing cues: ${traits.lexical_habits.join("; ")}`);
+    lines.push(`Cues: ${traits.lexical_habits.slice(0, 4).join("; ").slice(0, 110)}`);
   }
-  const anti = Array.from(new Set([...traits.anti_patterns, ...blueprint.global_anti_patterns])).slice(0, 5);
+  const anti = Array.from(new Set([...traits.anti_patterns, ...blueprint.global_anti_patterns])).slice(0, 3);
   if (anti.length > 0) {
-    lines.push(`Avoid: ${anti.join("; ")}`);
+    lines.push(`Avoid: ${anti.join("; ").slice(0, 160)}`);
   }
-  const safeManual = stripAllXmlTags(scrubStyleSecrets(manualOverridesMd)).trim();
+  const safeManual = stripAllXmlTags(scrubStyleSecrets(manualOverridesMd))
+    .replace(/\s+/g, " ")
+    .trim();
   if (safeManual) {
-    lines.push(`User locked guidance: ${safeManual.slice(0, 260)}`);
+    lines.push(`Locked rules: ${safeManual.slice(0, 220)}`);
   }
-  return lines.join("\n").slice(0, 760);
+  return lines.join("\n").slice(0, 620);
 }
 
 /**
@@ -536,30 +537,28 @@ export async function buildVoiceStylePrompt(
 
   const intensityLine =
     cfg.intensity === "subtle"
-      ? "Blend: SUBTLE (lightly mirror cadence and directness; never exaggerate slang or mimicry)."
-      : "Blend: NATURAL (speak authentically in the user's natural conversational voice; zero caricature or forced catchphrases).";
+      ? "Blend: SUBTLE (lightly mirror cadence; never exaggerate slang)."
+      : "Blend: NATURAL (authentic voice; zero caricature or forced catchphrases).";
 
   const headerRules: string[] = [];
   if (opts.channel === "live") {
     headerRules.push(
       intensityLine,
-      "Precedence: <top_rules> and explicit user instructions ALWAYS override style.",
-      "Spoken mode: Deliver warm, crisp spoken speech matching the user's rhythm and dialect — no Markdown syntax or lists."
+      "Precedence: <top_rules> & explicit user instructions win. Keep full depth.",
+      "Spoken mode: Warm, crisp spoken speech in user's dialect — no Markdown syntax."
     );
   } else if (opts.channel === "ide" || opts.channel === "mcp") {
     headerRules.push(
       intensityLine,
-      "Precedence: <top_rules>, formatting rules (e.g. RTL/summary), technical rigor, and explicit user instructions ALWAYS override style.",
-      "Depth & rigor: NEVER reduce technical depth, completeness, or detail just to sound casual; deliver full substance in the user's natural voice.",
-      "Formatting freedom: Avoid raw voice-transcript flaws (missing punctuation/quotes/run-on clauses). Format cleanly in your own natural way; apply voice ONLY to prose explanations, NEVER to code, identifiers, or tool calls."
+      "Precedence: <top_rules>, formatting rules, technical rigor & user instructions win. Keep 100% depth.",
+      "Formatting freedom: Avoid raw voice-transcript flaws; format cleanly your own way. Voice applies to prose only, NEVER code/tools."
     );
   } else {
     headerRules.push(
       intensityLine,
-      "Precedence: <top_rules> and explicit user instructions ALWAYS override style.",
-      "Depth & rigor: NEVER reduce technical depth, completeness, or detail just to sound casual; match the full substance of the question while speaking in the user's natural voice.",
-      "Formatting freedom: Avoid raw voice-transcript flaws (missing punctuation/quotes/run-on clauses). Organize replies naturally in your own clean way; match ONLY conversational voice, tone, vocabulary, and rhythm.",
-      "Storage rule: Apply voice ONLY inside <reply>; keep <facts> and <memory_ops> strictly in Canonical English JSON."
+      "Precedence: <top_rules> & user instructions win. Keep 100% technical depth & completeness—never shorten to sound casual.",
+      "Formatting freedom: Avoid raw voice-transcript flaws; format cleanly your own way; match voice & tone only.",
+      "Storage: Apply voice inside <reply> only; keep <facts>/<memory_ops> in Canonical English JSON."
     );
   }
 
