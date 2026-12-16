@@ -544,20 +544,20 @@ export async function buildVoiceStylePrompt(
   if (opts.channel === "live") {
     headerRules.push(
       intensityLine,
-      "Precedence: <top_rules> & explicit user instructions win. Keep full depth.",
-      "Spoken mode: Warm, crisp spoken speech in user's dialect — no Markdown syntax."
+      "Precedence: <top_rules> & explicit user instructions win. Keep natural length & depth—change voice/phrasing only.",
+      "Spoken mode: Warm, natural spoken speech in user's dialect — no Markdown syntax."
     );
   } else if (opts.channel === "ide" || opts.channel === "mcp") {
     headerRules.push(
       intensityLine,
-      "Precedence: <top_rules>, formatting rules, technical rigor & user instructions win. Keep 100% depth.",
-      "Formatting freedom: Avoid raw voice-transcript flaws; format cleanly your own way. Voice applies to prose only, NEVER code/tools."
+      "Precedence: <top_rules>, formatting rules, technical rigor & user instructions win.",
+      "Neutrality: Keep your natural length, depth & clean formatting unchanged (neither shorter nor longer). Avoid raw voice-transcript flaws; change ONLY prose voice & phrasing, NEVER code/tools."
     );
   } else {
     headerRules.push(
       intensityLine,
-      "Precedence: <top_rules> & user instructions win. Keep 100% technical depth & completeness—never shorten to sound casual.",
-      "Formatting freedom: Avoid raw voice-transcript flaws; format cleanly your own way; match voice & tone only.",
+      "Precedence: <top_rules> & user instructions win.",
+      "Neutrality: Keep your natural reply length, depth & clean formatting unchanged (neither shorter nor longer). Avoid raw voice-transcript flaws; change ONLY conversational phrasing & tone.",
       "Storage: Apply voice inside <reply> only; keep <facts>/<memory_ops> in Canonical English JSON."
     );
   }
@@ -1245,7 +1245,7 @@ export async function previewStyleComparison(
   });
 
   const baseSys =
-    "You are a helpful AI assistant. Reply clearly and thoroughly in the exact language of the user's message.";
+    "You are a helpful AI assistant. Reply naturally in the exact language of the user's message.";
   const styledSys = styled.block ? `${baseSys}\n\n${styled.block}` : baseSys;
 
   const [baseRes, styledRes] = await Promise.all([
