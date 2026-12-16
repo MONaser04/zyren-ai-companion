@@ -3201,6 +3201,85 @@
     });
   }
 
+  function populateVoiceSyncModelSelect(providerId, selectedModel) {
+    const sel = el("voice-sync-model-select");
+    const customInput = el("voice-sync-model");
+    if (!sel || !customInput) return;
+    clearNode(sel);
+
+    if (!providerId) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = state.settings.model
+        ? `Active Chat Model (${state.settings.model.split("/").pop()})`
+        : "Use Active Chat Model";
+      sel.appendChild(opt);
+      sel.disabled = true;
+      customInput.value = "";
+      customInput.classList.add("hidden");
+      return;
+    }
+
+    sel.disabled = false;
+    const prov = (state.providers || []).find((p) => p.id === providerId);
+    const discovered = state.settings.discoveredModels?.[providerId] || [];
+    const models = Array.from(
+      new Set([...(prov?.models || []), ...discovered].filter(Boolean))
+    );
+
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = prov?.model
+      ? `Provider Default (${prov.model.split("/").pop()})`
+      : "Provider Default";
+    sel.appendChild(defOpt);
+
+    let matched = !selectedModel;
+    for (const m of models) {
+      const opt = document.createElement("option");
+      opt.value = m;
+      opt.textContent = m;
+      if (m === selectedModel) {
+        opt.selected = true;
+        matched = true;
+      }
+      sel.appendChild(opt);
+    }
+
+    const custOpt = document.createElement("option");
+    custOpt.value = "__custom__";
+    custOpt.textContent = "Custom model ID...";
+    if (!matched && selectedModel) custOpt.selected = true;
+    sel.appendChild(custOpt);
+
+    if (!matched && selectedModel) {
+      customInput.value = selectedModel;
+      customInput.classList.remove("hidden");
+    } else {
+      customInput.value = "";
+      customInput.classList.add("hidden");
+    }
+  }
+
+  function getSelectedVoiceSyncTarget() {
+    const syncProv = el("voice-sync-provider")?.value.trim() || "";
+    const modelSelVal = el("voice-sync-model-select")?.value.trim() || "";
+    const customModelVal = el("voice-sync-model")?.value.trim() || "";
+    const syncModel = modelSelVal === "__custom__" ? customModelVal : modelSelVal;
+
+    // Never leak active chat model from a DIFFERENT provider when user selected a specific sync provider!
+    if (syncProv) {
+      return {
+        providerId: syncProv,
+        model: syncModel || undefined,
+      };
+    }
+    return {
+      providerId: state.settings.providerId || undefined,
+      model: state.settings.model || undefined,
+    };
+  }
+
   function populateVoiceSyncProviderSelect(selectedId) {
     const sel = el("voice-sync-provider");
     if (!sel) return;
@@ -3259,7 +3338,7 @@
         : "auto_unlocked";
 
     populateVoiceSyncProviderSelect(cfg.syncProviderId || "");
-    el("voice-sync-model").value = cfg.syncModel || "";
+    populateVoiceSyncModelSelect(cfg.syncProviderId || "", cfg.syncModel || "");
 
     const setChBtn = (id, on) => {
       const b = el(id);
@@ -3507,16 +3586,33 @@
       }
     }
 
+    el("voice-sync-provider").addEventListener("change", () => {
+      populateVoiceSyncModelSelect(el("voice-sync-provider").value.trim(), "");
+    });
+
+    el("voice-sync-model-select").addEventListener("change", () => {
+      const isCustom = el("voice-sync-model-select").value === "__custom__";
+      el("voice-sync-model").classList.toggle("hidden", !isCustom);
+      if (isCustom) el("voice-sync-model").focus();
+    });
+
     el("btn-voice-save-config").addEventListener("click", async () => {
       const activeIntBtn = document.querySelector("#voice-intensity-seg .seg-btn.active");
       const intensity = activeIntBtn?.dataset.intensity === "subtle" ? "subtle" : "natural";
       const modeVal = el("voice-sync-mode").value;
+      const syncProv = el("voice-sync-provider").value.trim();
+      const modelSelVal = el("voice-sync-model-select").value.trim();
+      const syncModel = syncProv
+        ? modelSelVal === "__custom__"
+          ? el("voice-sync-model").value.trim()
+          : modelSelVal
+        : "";
       const payload = {
         intensity,
         autoSyncDaily: modeVal !== "manual_only",
         syncMode: modeVal === "review_draft" ? "review_draft" : "auto_unlocked",
-        syncProviderId: el("voice-sync-provider").value.trim(),
-        syncModel: el("voice-sync-model").value.trim(),
+        syncProviderId: syncProv,
+        syncModel,
         channels: {
           pwa: el("btn-ch-pwa").classList.contains("active"),
           liveVoice: el("btn-ch-live").classList.contains("active"),
@@ -3543,11 +3639,12 @@
       btn.textContent = "Analyzing...";
       showToast("Analyzing your recent chats & voice transcripts...");
       try {
+        const target = getSelectedVoiceSyncTarget();
         const res = await apiFetch("/api/style/bootstrap", {
           method: "POST",
           body: JSON.stringify({
-            providerId: el("voice-sync-provider").value.trim() || state.settings.providerId || undefined,
-            model: el("voice-sync-model").value.trim() || state.settings.model || undefined,
+            providerId: target.providerId,
+            model: target.model,
             autoEnable: true,
           }),
         });
@@ -3573,11 +3670,12 @@
       btn.textContent = "Syncing...";
       showToast("Running incremental style sync...");
       try {
+        const target = getSelectedVoiceSyncTarget();
         const res = await apiFetch("/api/style/sync", {
           method: "POST",
           body: JSON.stringify({
-            providerId: el("voice-sync-provider").value.trim() || state.settings.providerId || undefined,
-            model: el("voice-sync-model").value.trim() || state.settings.model || undefined,
+            providerId: target.providerId,
+            model: target.model,
           }),
         });
         showToast(
@@ -3605,14 +3703,19 @@
         showToast("Paste at least 1 authentic message (16+ chars) first.");
         return;
       }
+      const btn = el("btn-voice-seed");
+      const origLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Learning...";
       showToast(`Learning voice from ${samples.length} sample(s)...`);
       try {
+        const target = getSelectedVoiceSyncTarget();
         const res = await apiFetch("/api/style/seed", {
           method: "POST",
           body: JSON.stringify({
             samples,
-            providerId: state.settings.providerId || undefined,
-            model: state.settings.model || undefined,
+            providerId: target.providerId,
+            model: target.model,
             autoEnable: true,
           }),
         });
@@ -3623,6 +3726,10 @@
         await loadVoiceStyleView();
       } catch (err) {
         showToast(err.message);
+        await loadVoiceStyleView().catch(() => {});
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origLabel;
       }
     });
 
@@ -3659,14 +3766,19 @@
         showToast("Enter a sample question to preview.");
         return;
       }
+      const btn = el("btn-voice-preview");
+      const origLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Comparing...";
       showToast("Generating ephemeral A/B comparison (zero DB writes)...");
       try {
+        const target = getSelectedVoiceSyncTarget();
         const res = await apiFetch("/api/style/preview", {
           method: "POST",
           body: JSON.stringify({
             prompt,
-            providerId: state.settings.providerId || undefined,
-            model: state.settings.model || undefined,
+            providerId: target.providerId,
+            model: target.model,
           }),
         });
         el("voice-preview-results").classList.remove("hidden");
@@ -3678,6 +3790,9 @@
         renderSafeMarkdown(styledBox, res.styledReply || "(empty)");
       } catch (err) {
         showToast(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origLabel;
       }
     });
   }
