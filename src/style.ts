@@ -768,7 +768,11 @@ export function resolveUserAuthorizedStyleModel(
 
   if (!providerId) return null;
   // Never silently burn Cloudflare Workers AI 10k Neurons/day Free tier unless user EXPLICITLY selected it!
-  if (providerId === "cloudflare_ai" && !opts.providerId && styleCfg.syncProviderId !== "cloudflare_ai") {
+  if (
+    (providerId === "workers_ai" || providerId === "cloudflare_ai") &&
+    !opts.providerId &&
+    styleCfg.syncProviderId !== providerId
+  ) {
     return null;
   }
   return { providerId, model };
@@ -792,6 +796,7 @@ export async function runStyleSyncPass(
     userActiveProviderId?: string;
     userActiveModel?: string;
     autoEnableOnBootstrap?: boolean;
+    isCron?: boolean;
     nowIso?: string;
   }
 ): Promise<StyleSyncResult> {
@@ -972,6 +977,8 @@ export async function runStyleSyncPass(
 
   let completion;
   try {
+    // Interactive HTTP requests have unlimited wall-clock I/O time (75s); background Cron respects CF's 30s waitUntil cap (24s).
+    // Disable heavy reasoning (`thinkingLevel: "off"`) so Nemotron/Qwen3/Gemini/Claude output crisp JSON rapidly!
     completion = await chatProvider.complete(
       [
         { role: "system", content: STYLE_EXTRACTOR_SYSTEM_PROMPT },
@@ -980,16 +987,18 @@ export async function runStyleSyncPass(
       {
         providerId: chosenModel.providerId,
         model: chosenModel.model || undefined,
+        thinkingLevel: "off",
+        strictProvider: true,
         temperature: 0.2,
-        maxTokens: 1400,
-        timeoutMs: 22000,
+        maxTokens: 2000,
+        timeoutMs: opts.isCron ? 24000 : 75000,
       }
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await saveStyleConfig(
       store,
-      { lastSyncAt: nowIso, lastSyncStatus: `error:${msg.slice(0, 100)}` },
+      { lastSyncAt: nowIso, lastSyncStatus: `error:${msg.slice(0, 180)}` },
       nowIso
     );
     return {
@@ -1244,14 +1253,30 @@ export async function previewStyleComparison(
         { role: "system", content: baseSys },
         { role: "user", content: prompt },
       ],
-      { providerId: opts.providerId, model: opts.model, temperature: 0.4, maxTokens: 450, timeoutMs: 20000 }
+      {
+        providerId: opts.providerId,
+        model: opts.model,
+        thinkingLevel: "off",
+        strictProvider: Boolean(opts.providerId),
+        temperature: 0.4,
+        maxTokens: 550,
+        timeoutMs: 60000,
+      }
     ),
     chatProvider.complete(
       [
         { role: "system", content: styledSys },
         { role: "user", content: prompt },
       ],
-      { providerId: opts.providerId, model: opts.model, temperature: 0.4, maxTokens: 450, timeoutMs: 20000 }
+      {
+        providerId: opts.providerId,
+        model: opts.model,
+        thinkingLevel: "off",
+        strictProvider: Boolean(opts.providerId),
+        temperature: 0.4,
+        maxTokens: 550,
+        timeoutMs: 60000,
+      }
     ),
   ]);
 

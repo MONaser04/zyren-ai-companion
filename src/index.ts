@@ -1405,7 +1405,10 @@ export default {
             nowIso,
           });
           ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
-          return jsonResponse(result, result.ok ? 200 : 400);
+          return jsonResponse(
+            result.ok ? result : { ...result, error: result.reason || "Style bootstrap failed." },
+            result.ok ? 200 : 400
+          );
         }
 
         // POST /api/style/seed — Seed voice profile directly from pasted or voice-dictated samples
@@ -1433,7 +1436,10 @@ export default {
             nowIso,
           });
           ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
-          return jsonResponse(result, result.ok ? 200 : 400);
+          return jsonResponse(
+            result.ok ? result : { ...result, error: result.reason || "Style seed failed." },
+            result.ok ? 200 : 400
+          );
         }
 
         // POST /api/style/sync — Trigger incremental daily learning pass on demand
@@ -1448,7 +1454,10 @@ export default {
             nowIso,
           });
           ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
-          return jsonResponse(result, result.ok ? 200 : 400);
+          return jsonResponse(
+            result.ok ? result : { ...result, error: result.reason || "Style sync failed." },
+            result.ok ? 200 : 400
+          );
         }
 
         // POST /api/style/feedback — 1-click "Too much / Off-voice" correction appended to locked overrides
@@ -1580,6 +1589,7 @@ export default {
             mode: "daily",
             userActiveProviderId: syncedSettings?.providerId,
             userActiveModel: syncedSettings?.model,
+            isCron: true,
             nowIso,
           });
         } catch {

@@ -433,5 +433,12 @@ export function resolveThinkingValue(
   const req = (requested ?? "").trim();
   if (!req) return spec.defaultValue || undefined;
   const match = spec.options.find((o) => o.value.toLowerCase() === req.toLowerCase());
-  return match ? match.value : spec.defaultValue || undefined;
+  if (match) return match.value;
+  if (req.toLowerCase() === "off") {
+    const fastest = spec.options.find((o) =>
+      ["0", "minimal", "low"].includes(o.value.toLowerCase())
+    );
+    if (fastest) return fastest.value;
+  }
+  return spec.defaultValue || undefined;
 }

@@ -1167,7 +1167,10 @@ export class MultiProviderChat implements ChatProvider {
     messages: ChatMessage[],
     options: ChatCompletionOptions = {}
   ): Promise<ChatCompletionResult> {
-    const cascade = this.buildCascade(options.providerId);
+    const cascade =
+      options.strictProvider && options.providerId?.trim()
+        ? [options.providerId.trim()]
+        : this.buildCascade(options.providerId);
     const errors: string[] = [];
 
     for (const id of cascade) {
@@ -1176,9 +1179,19 @@ export class MultiProviderChat implements ChatProvider {
           return await this.callWorkersAi(messages, options);
         }
         const cfg = this.registry.get(id);
-        if (!cfg) continue;
+        if (!cfg) {
+          if (options.strictProvider) {
+            throw new Error(`Provider '${id}' is not registered.`);
+          }
+          continue;
+        }
         const isLocal = cfg.baseUrl.includes("localhost") || cfg.baseUrl.includes("127.0.0.1");
-        if (!cfg.apiKey && !isLocal) continue;
+        if (!cfg.apiKey && !isLocal) {
+          if (options.strictProvider) {
+            throw new Error(`${cfg.label} API key is not configured.`);
+          }
+          continue;
+        }
         const callOpts =
           options.providerId && options.providerId !== id
             ? { ...options, model: undefined, thinkingLevel: undefined }
@@ -1190,7 +1203,9 @@ export class MultiProviderChat implements ChatProvider {
     }
 
     throw new Error(
-      `All configured chat providers failed (${errors.join(" | ") || "no keys or AI binding configured"}).`
+      options.strictProvider
+        ? errors[0] || "Selected provider failed."
+        : `All configured chat providers failed (${errors.join(" | ") || "no keys or AI binding configured"}).`
     );
   }
 }

@@ -3207,7 +3207,7 @@
     clearNode(sel);
     const defOpt = document.createElement("option");
     defOpt.value = "";
-    defOpt.textContent = "Use Active Chat Provider & Model (Default)";
+    defOpt.textContent = "Active Chat Model (Default)";
     sel.appendChild(defOpt);
     for (const p of state.providers || []) {
       const opt = document.createElement("option");
@@ -3537,13 +3537,17 @@
     });
 
     el("btn-voice-bootstrap").addEventListener("click", async () => {
+      const btn = el("btn-voice-bootstrap");
+      const origLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Analyzing...";
       showToast("Analyzing your recent chats & voice transcripts...");
       try {
         const res = await apiFetch("/api/style/bootstrap", {
           method: "POST",
           body: JSON.stringify({
-            providerId: state.settings.providerId || undefined,
-            model: state.settings.model || undefined,
+            providerId: el("voice-sync-provider").value.trim() || state.settings.providerId || undefined,
+            model: el("voice-sync-model").value.trim() || state.settings.model || undefined,
             autoEnable: true,
           }),
         });
@@ -3555,10 +3559,18 @@
         await loadVoiceStyleView();
       } catch (err) {
         showToast(err.message);
+        await loadVoiceStyleView().catch(() => {});
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origLabel;
       }
     });
 
     el("btn-voice-sync-now").addEventListener("click", async () => {
+      const btn = el("btn-voice-sync-now");
+      const origLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Syncing...";
       showToast("Running incremental style sync...");
       try {
         const res = await apiFetch("/api/style/sync", {
@@ -3576,6 +3588,10 @@
         await loadVoiceStyleView();
       } catch (err) {
         showToast(err.message);
+        await loadVoiceStyleView().catch(() => {});
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origLabel;
       }
     });
 

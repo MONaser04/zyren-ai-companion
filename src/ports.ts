@@ -336,6 +336,8 @@ export interface ChatCompletionOptions {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** When true and providerId is set, NEVER cascade silently to other providers or Workers AI. */
+  strictProvider?: boolean;
 }
 
 export interface ChatCompletionResult {
