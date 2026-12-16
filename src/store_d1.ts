@@ -13,6 +13,11 @@ import type {
   MemoryStore,
   PendingDiffRecord,
   ProfileAnchor,
+  StyleExemplarRecord,
+  StyleIntakeRecord,
+  StyleLang,
+  StyleProfileRecord,
+  StyleProfileStatus,
   VectorShardRecord,
 } from "./ports";
 
@@ -121,6 +126,56 @@ function rowToDiff(r: Record<string, unknown>): PendingDiffRecord {
     status: String(r.status) as PendingDiffRecord["status"],
     createdAt: String(r.created_at),
     resolvedAt: r.resolved_at == null ? null : String(r.resolved_at),
+  };
+}
+
+function rowToStyleProfile(r: Record<string, unknown>): StyleProfileRecord {
+  return {
+    id: String(r.id),
+    version: Number(r.version ?? 1),
+    status: String(r.status) as StyleProfileStatus,
+    blueprintJson: String(r.blueprint_json ?? "{}"),
+    manualOverridesMd: String(r.manual_overrides_md ?? ""),
+    basePrompt: String(r.base_prompt ?? ""),
+    sourceSampleCount: Number(r.source_sample_count ?? 0),
+    createdBy: String(r.created_by ?? "auto_sync") as StyleProfileRecord["createdBy"],
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+    archived: Number(r.archived ?? 0),
+    archivedAt: r.archived_at == null ? null : String(r.archived_at),
+  };
+}
+
+function rowToStyleExemplar(r: Record<string, unknown>): StyleExemplarRecord {
+  return {
+    id: String(r.id),
+    originHash: String(r.origin_hash),
+    lang: String(r.lang) as StyleLang,
+    sourceChannel: String(r.source_channel) as StyleExemplarRecord["sourceChannel"],
+    cleanedText: String(r.cleaned_text),
+    genericAiContrast: String(r.generic_ai_contrast ?? ""),
+    ideSafe: Number(r.ide_safe ?? 0),
+    lockedByUser: Number(r.locked_by_user ?? 0),
+    score: Number(r.score ?? 0.8),
+    archived: Number(r.archived ?? 0),
+    archivedAt: r.archived_at == null ? null : String(r.archived_at),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function rowToStyleIntake(r: Record<string, unknown>): StyleIntakeRecord {
+  return {
+    id: String(r.id),
+    contentHash: String(r.content_hash),
+    harness: String(r.harness),
+    workspace: String(r.workspace),
+    lang: String(r.lang) as StyleLang,
+    text: String(r.text),
+    consumed: Number(r.consumed ?? 0),
+    archived: Number(r.archived ?? 0),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
   };
 }
 
@@ -1045,5 +1100,337 @@ export class D1MemoryStore implements MemoryStore {
       status,
       resolvedAt: nowIso,
     };
+  }
+
+  // ===== Adaptive Personal Style Profile (Zero-Delete, Human-Only Speech Firewall) =====
+
+  async listUserStyleEpisodes(opts: {
+    sinceTs?: string;
+    order?: "asc" | "desc";
+    limit: number;
+  }): Promise<EpisodeRecord[]> {
+    // HARD SQL FIREWALL: ONLY genuine user turns from PWA / Voice channels — NEVER MCP AI-authored facts or private notes!
+    const clauses: string[] = [
+      "role = 'user'",
+      "channel IN ('pwa', 'voice')",
+      "privacy_tier = 'assistant_safe'",
+      "archived = 0",
+    ];
+    const params: unknown[] = [];
+    if (opts.sinceTs) {
+      clauses.push("ts > ?");
+      params.push(opts.sinceTs);
+    }
+    const dir = opts.order === "desc" ? "DESC" : "ASC";
+    params.push(Math.max(1, Math.min(120, opts.limit)));
+    const res = await this.db
+      .prepare(`SELECT * FROM episodes WHERE ${clauses.join(" AND ")} ORDER BY ts ${dir} LIMIT ?`)
+      .bind(...params)
+      .all();
+    return ((res.results ?? []) as Record<string, unknown>[]).map(rowToEpisode);
+  }
+
+  async getActiveStyleProfile(): Promise<StyleProfileRecord | null> {
+    const row = await this.db
+      .prepare(
+        "SELECT * FROM style_profiles WHERE status = 'active' AND archived = 0 ORDER BY version DESC LIMIT 1"
+      )
+      .first<Record<string, unknown>>();
+    return row ? rowToStyleProfile(row) : null;
+  }
+
+  async getStyleProfileById(id: string): Promise<StyleProfileRecord | null> {
+    const row = await this.db
+      .prepare("SELECT * FROM style_profiles WHERE id = ? LIMIT 1")
+      .bind(id)
+      .first<Record<string, unknown>>();
+    return row ? rowToStyleProfile(row) : null;
+  }
+
+  async listStyleProfiles(opts?: {
+    status?: StyleProfileStatus;
+    limit?: number;
+  }): Promise<StyleProfileRecord[]> {
+    const limit = Math.max(1, Math.min(50, opts?.limit ?? 20));
+    const res = opts?.status
+      ? await this.db
+          .prepare(
+            "SELECT * FROM style_profiles WHERE status = ? AND archived = 0 ORDER BY version DESC LIMIT ?"
+          )
+          .bind(opts.status, limit)
+          .all()
+      : await this.db
+          .prepare("SELECT * FROM style_profiles WHERE archived = 0 ORDER BY version DESC LIMIT ?")
+          .bind(limit)
+          .all();
+    return ((res.results ?? []) as Record<string, unknown>[]).map(rowToStyleProfile);
+  }
+
+  async listStyleProfilesSince(sinceIso: string, limit: number): Promise<StyleProfileRecord[]> {
+    const res = await this.db
+      .prepare("SELECT * FROM style_profiles WHERE updated_at > ? ORDER BY updated_at ASC LIMIT ?")
+      .bind(sinceIso, limit)
+      .all();
+    return ((res.results ?? []) as Record<string, unknown>[]).map(rowToStyleProfile);
+  }
+
+  async getNextStyleProfileVersion(): Promise<number> {
+    const row = await this.db
+      .prepare("SELECT MAX(version) as max_v FROM style_profiles")
+      .first<{ max_v?: number | null }>();
+    return Number(row?.max_v ?? 0) + 1;
+  }
+
+  async insertStyleProfile(profile: StyleProfileRecord): Promise<void> {
+    const res = await this.db
+      .prepare(
+        `INSERT INTO style_profiles
+         (id, version, status, blueprint_json, manual_overrides_md, base_prompt,
+          source_sample_count, created_by, created_at, updated_at, archived, archived_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO NOTHING`
+      )
+      .bind(
+        profile.id,
+        profile.version,
+        profile.status,
+        profile.blueprintJson,
+        profile.manualOverridesMd,
+        profile.basePrompt,
+        profile.sourceSampleCount,
+        profile.createdBy,
+        profile.createdAt,
+        profile.updatedAt,
+        profile.archived ? 1 : 0,
+        profile.archivedAt ?? null
+      )
+      .run();
+    this.recordRowsWritten(res.meta);
+  }
+
+  async activateStyleProfile(profileId: string, nowIso: string): Promise<StyleProfileRecord | null> {
+    const target = await this.getStyleProfileById(profileId);
+    if (!target) return null;
+    const supersedePrev = this.db
+      .prepare(
+        "UPDATE style_profiles SET status = 'superseded', updated_at = ? WHERE status = 'active' AND id != ?"
+      )
+      .bind(nowIso, profileId);
+    const activateTarget = this.db
+      .prepare(
+        "UPDATE style_profiles SET status = 'active', archived = 0, archived_at = NULL, updated_at = ? WHERE id = ?"
+      )
+      .bind(nowIso, profileId);
+    const results = await this.db.batch([supersedePrev, activateTarget]);
+    for (const r of results) this.recordRowsWritten(r.meta);
+    return {
+      ...target,
+      status: "active",
+      archived: 0,
+      archivedAt: null,
+      updatedAt: nowIso,
+    };
+  }
+
+  async updateStyleProfileStatus(
+    profileId: string,
+    status: StyleProfileStatus,
+    nowIso: string
+  ): Promise<StyleProfileRecord | null> {
+    const target = await this.getStyleProfileById(profileId);
+    if (!target) return null;
+    const isArchived = status === "archived" ? 1 : target.archived;
+    const archivedAt = status === "archived" ? nowIso : target.archivedAt ?? null;
+    const res = await this.db
+      .prepare(
+        "UPDATE style_profiles SET status = ?, archived = ?, archived_at = ?, updated_at = ? WHERE id = ?"
+      )
+      .bind(status, isArchived, archivedAt, nowIso, profileId)
+      .run();
+    this.recordRowsWritten(res.meta);
+    return {
+      ...target,
+      status,
+      archived: isArchived,
+      archivedAt,
+      updatedAt: nowIso,
+    };
+  }
+
+  async upsertStyleExemplar(exemplar: StyleExemplarRecord): Promise<{ inserted: boolean }> {
+    const res = await this.db
+      .prepare(
+        `INSERT INTO style_exemplars
+         (id, origin_hash, lang, source_channel, cleaned_text, generic_ai_contrast,
+          ide_safe, locked_by_user, score, archived, archived_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(origin_hash) DO NOTHING`
+      )
+      .bind(
+        exemplar.id,
+        exemplar.originHash,
+        exemplar.lang,
+        exemplar.sourceChannel,
+        exemplar.cleanedText,
+        exemplar.genericAiContrast,
+        exemplar.ideSafe ? 1 : 0,
+        exemplar.lockedByUser ? 1 : 0,
+        exemplar.score,
+        exemplar.archived ? 1 : 0,
+        exemplar.archivedAt ?? null,
+        exemplar.createdAt,
+        exemplar.updatedAt
+      )
+      .run();
+    this.recordRowsWritten(res.meta);
+    return { inserted: Number(res.meta?.changes ?? 0) >= 1 };
+  }
+
+  async listStyleExemplars(opts?: {
+    lang?: StyleLang;
+    ideSafeOnly?: boolean;
+    includeArchived?: boolean;
+    limit?: number;
+  }): Promise<StyleExemplarRecord[]> {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (!opts?.includeArchived) {
+      clauses.push("archived = 0");
+    }
+    if (opts?.lang) {
+      clauses.push("lang = ?");
+      params.push(opts.lang);
+    }
+    if (opts?.ideSafeOnly) {
+      clauses.push("ide_safe = 1");
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(Math.max(1, Math.min(80, opts?.limit ?? 20)));
+    const res = await this.db
+      .prepare(
+        `SELECT * FROM style_exemplars ${where} ORDER BY locked_by_user DESC, score DESC, updated_at DESC LIMIT ?`
+      )
+      .bind(...params)
+      .all();
+    return ((res.results ?? []) as Record<string, unknown>[]).map(rowToStyleExemplar);
+  }
+
+  async listStyleExemplarsSince(sinceIso: string, limit: number): Promise<StyleExemplarRecord[]> {
+    const res = await this.db
+      .prepare("SELECT * FROM style_exemplars WHERE updated_at > ? ORDER BY updated_at ASC LIMIT ?")
+      .bind(sinceIso, limit)
+      .all();
+    return ((res.results ?? []) as Record<string, unknown>[]).map(rowToStyleExemplar);
+  }
+
+  async updateStyleExemplarFlags(
+    exemplarId: string,
+    fields: {
+      ideSafe?: boolean;
+      lockedByUser?: boolean;
+      archived?: boolean;
+      cleanedText?: string;
+      genericAiContrast?: string;
+    },
+    nowIso: string
+  ): Promise<StyleExemplarRecord | null> {
+    const row = await this.db
+      .prepare("SELECT * FROM style_exemplars WHERE id = ? LIMIT 1")
+      .bind(exemplarId)
+      .first<Record<string, unknown>>();
+    if (!row) return null;
+    const cur = rowToStyleExemplar(row);
+    const nextIdeSafe = fields.ideSafe !== undefined ? (fields.ideSafe ? 1 : 0) : cur.ideSafe;
+    const nextLocked =
+      fields.lockedByUser !== undefined ? (fields.lockedByUser ? 1 : 0) : cur.lockedByUser;
+    const nextArchived = fields.archived !== undefined ? (fields.archived ? 1 : 0) : cur.archived;
+    const nextArchivedAt =
+      fields.archived !== undefined ? (fields.archived ? nowIso : null) : (cur.archivedAt ?? null);
+    const nextCleaned = fields.cleanedText !== undefined ? fields.cleanedText : cur.cleanedText;
+    const nextContrast =
+      fields.genericAiContrast !== undefined ? fields.genericAiContrast : cur.genericAiContrast;
+
+    const res = await this.db
+      .prepare(
+        `UPDATE style_exemplars
+         SET ide_safe = ?, locked_by_user = ?, archived = ?, archived_at = ?,
+             cleaned_text = ?, generic_ai_contrast = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(
+        nextIdeSafe,
+        nextLocked,
+        nextArchived,
+        nextArchivedAt,
+        nextCleaned,
+        nextContrast,
+        nowIso,
+        exemplarId
+      )
+      .run();
+    this.recordRowsWritten(res.meta);
+    return {
+      ...cur,
+      ideSafe: nextIdeSafe,
+      lockedByUser: nextLocked,
+      archived: nextArchived,
+      archivedAt: nextArchivedAt,
+      cleanedText: nextCleaned,
+      genericAiContrast: nextContrast,
+      updatedAt: nowIso,
+    };
+  }
+
+  async insertStyleIntakeBatch(items: StyleIntakeRecord[]): Promise<{ insertedCount: number }> {
+    if (items.length === 0) return { insertedCount: 0 };
+    const stmts = items.map((item) =>
+      this.db
+        .prepare(
+          `INSERT INTO style_intake
+           (id, content_hash, harness, workspace, lang, text, consumed, archived, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(content_hash) DO NOTHING`
+        )
+        .bind(
+          item.id,
+          item.contentHash,
+          item.harness,
+          item.workspace,
+          item.lang,
+          item.text,
+          item.consumed ? 1 : 0,
+          item.archived ? 1 : 0,
+          item.createdAt,
+          item.updatedAt
+        )
+    );
+    const results = await this.db.batch(stmts);
+    let insertedCount = 0;
+    for (const r of results) {
+      this.recordRowsWritten(r.meta);
+      if (Number(r.meta?.changes ?? 0) >= 1) insertedCount++;
+    }
+    return { insertedCount };
+  }
+
+  async listPendingStyleIntake(limit: number): Promise<StyleIntakeRecord[]> {
+    const res = await this.db
+      .prepare(
+        "SELECT * FROM style_intake WHERE consumed = 0 AND archived = 0 ORDER BY created_at ASC LIMIT ?"
+      )
+      .bind(Math.max(1, Math.min(60, limit)))
+      .all();
+    return ((res.results ?? []) as Record<string, unknown>[]).map(rowToStyleIntake);
+  }
+
+  async markStyleIntakeConsumed(ids: string[], nowIso: string): Promise<void> {
+    if (ids.length === 0) return;
+    const stmts = ids.map((id) =>
+      this.db
+        .prepare("UPDATE style_intake SET consumed = 1, updated_at = ? WHERE id = ?")
+        .bind(nowIso, id)
+    );
+    const results = await this.db.batch(stmts);
+    for (const r of results) this.recordRowsWritten(r.meta);
   }
 }

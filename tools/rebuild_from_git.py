@@ -43,6 +43,8 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
     episodes_count = 0
     facts_inserted = 0
     facts_updated = 0
+    style_profiles_replayed = 0
+    style_exemplars_replayed = 0
 
     with conn:
         for delta_file in delta_files:
@@ -167,6 +169,75 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
                         )
                         facts_updated += 1
 
+                elif rtype == "style_profile":
+                    conn.execute(
+                        """
+                        INSERT INTO style_profiles
+                          (id, version, status, blueprint_json, manual_overrides_md, base_prompt,
+                           source_sample_count, created_by, created_at, updated_at, archived, archived_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                          status = excluded.status,
+                          blueprint_json = excluded.blueprint_json,
+                          manual_overrides_md = excluded.manual_overrides_md,
+                          base_prompt = excluded.base_prompt,
+                          source_sample_count = excluded.source_sample_count,
+                          updated_at = excluded.updated_at,
+                          archived = excluded.archived,
+                          archived_at = excluded.archived_at
+                        """,
+                        (
+                            d["id"],
+                            int(d.get("version", 1)),
+                            d.get("status", "active"),
+                            d.get("blueprintJson", d.get("blueprint_json", "{}")),
+                            d.get("manualOverridesMd", d.get("manual_overrides_md", "")),
+                            d.get("basePrompt", d.get("base_prompt", "")),
+                            int(d.get("sourceSampleCount", d.get("source_sample_count", 0))),
+                            d.get("createdBy", d.get("created_by", "import")),
+                            d.get("createdAt", d.get("created_at")),
+                            d.get("updatedAt", d.get("updated_at")),
+                            int(d.get("archived", 0)),
+                            d.get("archivedAt", d.get("archived_at")),
+                        ),
+                    )
+                    style_profiles_replayed += 1
+
+                elif rtype == "style_exemplar":
+                    conn.execute(
+                        """
+                        INSERT INTO style_exemplars
+                          (id, origin_hash, lang, source_channel, cleaned_text, generic_ai_contrast,
+                           ide_safe, locked_by_user, score, archived, archived_at, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(origin_hash) DO UPDATE SET
+                          cleaned_text = excluded.cleaned_text,
+                          generic_ai_contrast = excluded.generic_ai_contrast,
+                          ide_safe = excluded.ide_safe,
+                          locked_by_user = excluded.locked_by_user,
+                          score = excluded.score,
+                          archived = excluded.archived,
+                          archived_at = excluded.archived_at,
+                          updated_at = excluded.updated_at
+                        """,
+                        (
+                            d["id"],
+                            d.get("originHash", d.get("origin_hash")),
+                            d.get("lang", "ar_en"),
+                            d.get("sourceChannel", d.get("source_channel", "pwa")),
+                            d.get("cleanedText", d.get("cleaned_text", "")),
+                            d.get("genericAiContrast", d.get("generic_ai_contrast", "")),
+                            int(d.get("ideSafe", d.get("ide_safe", 0))),
+                            int(d.get("lockedByUser", d.get("locked_by_user", 0))),
+                            float(d.get("score", 0.85)),
+                            int(d.get("archived", 0)),
+                            d.get("archivedAt", d.get("archived_at")),
+                            d.get("createdAt", d.get("created_at")),
+                            d.get("updatedAt", d.get("updated_at")),
+                        ),
+                    )
+                    style_exemplars_replayed += 1
+
         profile_file = vault_dir / "PROFILE_ANCHOR.md"
         profile_loaded = 0
         if profile_file.exists():
@@ -199,6 +270,8 @@ def replay_vault(vault_dir: Path, output_db: Path, migrations_dir: Path) -> dict
         "episodes_replayed": episodes_count,
         "facts_inserted": facts_inserted,
         "facts_updated": facts_updated,
+        "style_profiles_replayed": style_profiles_replayed,
+        "style_exemplars_replayed": style_exemplars_replayed,
         "total_facts": total_facts,
         "active_facts": active_facts,
         "total_episodes": total_episodes,

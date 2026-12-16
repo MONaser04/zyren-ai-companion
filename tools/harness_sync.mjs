@@ -59,9 +59,24 @@ function getBaseUrl() {
 function scrubSecrets(text) {
   return String(text || "")
     .replace(/-----BEGIN [A-Z0-9 ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]+PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
-    .replace(/\b(AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-(?:proj|ant|live|test)-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z_-]{20,}|tvly-[0-9A-Za-z_-]{15,})\b/g, "[REDACTED_KEY]")
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_JWT]")
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]")
+    .replace(/\b(?:sk_live|pk_live|rk_live|sk_test)_[0-9A-Za-z]{16,}\b/g, "[REDACTED_STRIPE_KEY]")
+    .replace(/\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g, "[REDACTED_SLACK_TOKEN]")
+    .replace(/\b(AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|gho_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-(?:proj|ant|live|test|or-v1)-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z_-]{20,}|tvly-[0-9A-Za-z_-]{15,})\b/g, "[REDACTED_KEY]")
     .replace(/(Authorization:\s*Bearer\s+)[^\s"'`]+/gi, "$1[REDACTED_TOKEN]")
-    .replace(/((?:API_KEY|BEARER_TOKEN|SECRET|PASSWORD)\s*[=:]\s*["']?)[^\s"',;]{12,}/gi, "$1[REDACTED_SECRET]");
+    .replace(/((?:API_KEY|BEARER_TOKEN|SECRET|PASSWORD|TOKEN)\s*[=:]\s*["']?)[^\s"',;]{10,}/gi, "$1[REDACTED_SECRET]");
+}
+
+/** Reject subagent relays, MCP payloads, system notifications, and non-human synthetic user events. */
+function isSystemOrSubagentText(text) {
+  const t = String(text || "").trim();
+  if (!t) return true;
+  return (
+    /<(?:SYSTEM_MESSAGE|task-notification|agent-notification|subagent[_a-z-]*|system-reminder|command-message|local-command-stdout|tool_result|function_response|BROWSER_HOST_FACTS|zyren_companion_context)\b/i.test(t) ||
+    /^\[(?:Message|Request interrupted|SYSTEM)\b/i.test(t) ||
+    /^\s*\{\s*"(?:jsonrpc|tool_call_id|tool_use_id)"/i.test(t)
+  );
 }
 
 function loadLocalState() {
@@ -163,14 +178,16 @@ function parseTranscriptTurns(jsonlText) {
       continue;
     }
 
-    // Antigravity transcript.jsonl format
+    // Antigravity transcript.jsonl format (skip subagent/system sidechain messages!)
     if (obj.type === "USER_INPUT" && typeof obj.content === "string") {
+      if (obj.isMeta === true || obj.isSidechain === true) continue;
+      if (isSystemOrSubagentText(obj.content)) continue;
       const cleaned = obj.content
         .replace(/<\/?USER_REQUEST>/gi, "")
         .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")
         .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, "")
         .trim();
-      if (cleaned.length >= 4) {
+      if (cleaned.length >= 4 && !isSystemOrSubagentText(cleaned)) {
         turns.push({ role: "user", text: scrubSecrets(cleaned).slice(0, 1200), ts: obj.created_at });
       }
       continue;
@@ -183,7 +200,8 @@ function parseTranscriptTurns(jsonlText) {
       continue;
     }
 
-    // Claude Code / Generic JSONL format
+    // Claude Code / Generic JSONL format — STRICT anti-subagent & anti-tool_result firewall!
+    if (obj.isMeta === true || obj.isSidechain === true || obj.parentToolUseID) continue;
     const role = obj.role || obj.message?.role;
     const rawContent = obj.content ?? obj.message?.content;
     if ((role === "user" || role === "assistant") && rawContent) {
@@ -191,12 +209,16 @@ function parseTranscriptTurns(jsonlText) {
       if (typeof rawContent === "string") {
         txt = rawContent;
       } else if (Array.isArray(rawContent)) {
+        // If a Claude Code user message contains ONLY tool_result blocks, skip completely!
+        const hasOnlyToolResults = rawContent.every((p) => p && p.type === "tool_result");
+        if (hasOnlyToolResults) continue;
         txt = rawContent
           .filter((p) => p && p.type === "text" && typeof p.text === "string")
           .map((p) => p.text)
           .join("\n");
       }
       txt = txt.trim();
+      if (role === "user" && isSystemOrSubagentText(txt)) continue;
       if (txt.length >= 6) {
         turns.push({ role, text: scrubSecrets(txt).slice(0, 1100), ts: obj.timestamp || obj.created_at });
       }

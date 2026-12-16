@@ -48,6 +48,19 @@ import type {
 } from "./ports";
 import { MultiProviderChat } from "./providers";
 import { D1MemoryStore } from "./store_d1";
+import {
+  appendOffVoiceFeedback,
+  buildVoiceStylePrompt,
+  getStyleConfig,
+  parseBlueprint,
+  previewStyleComparison,
+  rollbackStyleProfile,
+  runStyleSyncPass,
+  saveManualStyleEdit,
+  saveStyleConfig,
+  type StyleBlueprint,
+  type StyleConfig,
+} from "./style";
 import { getModelThinkingSpec } from "./thinking_catalog";
 import { transcribeAudioFile } from "./voice";
 import {
@@ -144,9 +157,11 @@ export default {
         if (path === "/api/harness/context" && request.method === "GET") {
           const workspace = url.searchParams.get("workspace") ?? "";
           const harness = url.searchParams.get("harness") ?? "ide";
+          const promptHint = url.searchParams.get("prompt_hint") ?? undefined;
           const result = await buildHarnessContext(store, runtimeSemantic, runtimeConfig, {
             harness,
             workspace,
+            promptHint,
           });
           return jsonResponse(result);
         }
@@ -207,6 +222,9 @@ export default {
             pendingDiffs,
             lastBackupAt,
             dailyWrites,
+            styleConfig,
+            activeStyleProfile,
+            styleDrafts,
           ] = await Promise.all([
             store.getProfile(),
             store.listTopRules({ includePrivate: true, limit: MAX_TOP_RULES }),
@@ -217,6 +235,9 @@ export default {
             store.listPendingDiffs("pending", 20),
             store.getMeta("last_backup_at"),
             store.getDailyWriteCount(todayYmd),
+            getStyleConfig(store),
+            store.getActiveStyleProfile(),
+            store.listStyleProfiles({ status: "draft", limit: 5 }),
           ]);
 
           const latestConv = conversations[0] ?? null;
@@ -288,6 +309,11 @@ export default {
             quota: {
               dailyWrites,
               dailyWriteCap: runtimeConfig.d1DailyWriteCap,
+            },
+            style: {
+              config: styleConfig,
+              activeVersion: activeStyleProfile?.version ?? null,
+              draftCount: styleDrafts.length,
             },
           });
         }
@@ -522,10 +548,10 @@ export default {
           }
         }
 
-        // POST /api/live/context — Build Top-Rules + memory-aware systemInstruction for Gemini 4 Live session
+        // POST /api/live/context — Build Top-Rules + Spoken Voice Style + memory-aware systemInstruction for Gemini 4 Live session
         if (path === "/api/live/context" && request.method === "POST") {
           const body = await parseJsonBody<{ topic?: string }>(request);
-          const [topRules, profile, recentFacts] = await Promise.all([
+          const [topRules, profile, recentFacts, liveStyle] = await Promise.all([
             store.listTopRules({ includePrivate: false, limit: MAX_TOP_RULES }),
             store.getProfile(),
             body?.topic?.trim()
@@ -535,6 +561,7 @@ export default {
                   limit: 10,
                 }).then((hits) => hits.map((h) => h.fact))
               : store.listActiveFacts({ includePrivate: false, limit: 15 }),
+            buildVoiceStylePrompt(store, { channel: "live", userMessage: body?.topic?.trim() }),
           ]);
           const topIds = new Set(topRules.map((t) => t.id));
           const nonTopFacts = recentFacts.filter((f) => !topIds.has(f.id));
@@ -546,6 +573,9 @@ export default {
           const topBlock = formatTopRulesBlock(topRules);
           if (topBlock) {
             lines.push("\n" + topBlock);
+          }
+          if (liveStyle.active && liveStyle.block) {
+            lines.push("\n" + liveStyle.block);
           }
           if (profile?.markdown) {
             lines.push("\n<living_profile>\n" + profile.markdown + "\n</living_profile>");
@@ -561,6 +591,8 @@ export default {
             systemInstruction: lines.join("\n"),
             topRulesCount: topRules.length,
             factCount: nonTopFacts.length,
+            styleActive: liveStyle.active,
+            styleVersion: liveStyle.version ?? null,
           });
         }
 
@@ -1285,6 +1317,211 @@ export default {
           return jsonResponse(stats);
         }
 
+        // ===== Adaptive Personal Style Profile API (`/api/style*`) — Zero-Delete Archive Policy =====
+        if (path.startsWith("/api/style") && request.method === "DELETE") {
+          return jsonResponse(
+            {
+              ok: false,
+              code: "ZERO_DELETE_POLICY",
+              error:
+                "Permanent deletion of style profiles or exemplars is disabled by Zero-Delete Sovereignty Policy. Archive or supersede instead.",
+            },
+            405
+          );
+        }
+
+        // GET /api/style — Full style state for My Voice dashboard
+        if (path === "/api/style" && request.method === "GET") {
+          const [styleConfig, activeProfile, history, exemplars, pendingIntake, compiled] =
+            await Promise.all([
+              getStyleConfig(store),
+              store.getActiveStyleProfile(),
+              store.listStyleProfiles({ limit: 20 }),
+              store.listStyleExemplars({ includeArchived: false, limit: 30 }),
+              store.listPendingStyleIntake(30),
+              buildVoiceStylePrompt(store, { channel: "pwa", forceInclude: true }),
+            ]);
+          const drafts = history.filter((h) => h.status === "draft");
+          return jsonResponse({
+            config: styleConfig,
+            activeProfile,
+            activeBlueprint: activeProfile ? parseBlueprint(activeProfile.blueprintJson) : null,
+            drafts,
+            history,
+            exemplars,
+            pendingIntakeCount: pendingIntake.length,
+            compiledPreviewBlock: compiled.block,
+          });
+        }
+
+        // PUT /api/style/config — Toggle ON/OFF, intensity, channels, autoSyncDaily, syncMode, syncProviderId/syncModel
+        if (path === "/api/style/config" && request.method === "PUT") {
+          const body = await parseJsonBody<Partial<StyleConfig>>(request);
+          if (!body || typeof body !== "object") {
+            return jsonResponse({ error: "Invalid style config payload." }, 400);
+          }
+          const updated = await saveStyleConfig(store, body, nowIso);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, config: updated });
+        }
+
+        // PUT /api/style/profile — Save manual blueprint / locked_fields / manualOverridesMd edits
+        if (path === "/api/style/profile" && request.method === "PUT") {
+          const body = await parseJsonBody<{
+            blueprint?: StyleBlueprint;
+            manualOverridesMd?: string;
+          }>(request);
+          if (!body) return jsonResponse({ error: "Invalid style profile payload." }, 400);
+          const profile = await saveManualStyleEdit(
+            store,
+            {
+              blueprint: body.blueprint,
+              manualOverridesMd: body.manualOverridesMd,
+            },
+            nowIso
+          );
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({
+            ok: true,
+            profile,
+            blueprint: parseBlueprint(profile.blueprintJson),
+          });
+        }
+
+        // POST /api/style/bootstrap — Day-1 one-click bootstrap from recent PWA/Voice chats
+        if (path === "/api/style/bootstrap" && request.method === "POST") {
+          const body = await parseJsonBody<{
+            providerId?: string;
+            model?: string;
+            autoEnable?: boolean;
+          }>(request);
+          const result = await runStyleSyncPass(store, chatProvider, runtimeConfig, {
+            mode: "bootstrap",
+            providerId: body?.providerId,
+            model: body?.model,
+            userActiveProviderId: syncedSettings?.providerId,
+            userActiveModel: syncedSettings?.model,
+            autoEnableOnBootstrap: body?.autoEnable !== false,
+            nowIso,
+          });
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse(result, result.ok ? 200 : 400);
+        }
+
+        // POST /api/style/seed — Seed voice profile directly from pasted or voice-dictated samples
+        if (path === "/api/style/seed" && request.method === "POST") {
+          const body = await parseJsonBody<{
+            samples?: string[];
+            providerId?: string;
+            model?: string;
+            autoEnable?: boolean;
+          }>(request);
+          const samples = Array.isArray(body?.samples)
+            ? body.samples.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+            : [];
+          if (samples.length === 0) {
+            return jsonResponse({ error: "Provide at least 1 non-empty text sample in 'samples'." }, 400);
+          }
+          const result = await runStyleSyncPass(store, chatProvider, runtimeConfig, {
+            mode: "manual_seed",
+            seedSamples: samples,
+            providerId: body?.providerId,
+            model: body?.model,
+            userActiveProviderId: syncedSettings?.providerId,
+            userActiveModel: syncedSettings?.model,
+            autoEnableOnBootstrap: body?.autoEnable !== false,
+            nowIso,
+          });
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse(result, result.ok ? 200 : 400);
+        }
+
+        // POST /api/style/sync — Trigger incremental daily learning pass on demand
+        if (path === "/api/style/sync" && request.method === "POST") {
+          const body = await parseJsonBody<{ providerId?: string; model?: string }>(request);
+          const result = await runStyleSyncPass(store, chatProvider, runtimeConfig, {
+            mode: "daily",
+            providerId: body?.providerId,
+            model: body?.model,
+            userActiveProviderId: syncedSettings?.providerId,
+            userActiveModel: syncedSettings?.model,
+            nowIso,
+          });
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse(result, result.ok ? 200 : 400);
+        }
+
+        // POST /api/style/feedback — 1-click "Too much / Off-voice" correction appended to locked overrides
+        if (path === "/api/style/feedback" && request.method === "POST") {
+          const body = await parseJsonBody<{ feedback?: string }>(request);
+          const fb = body?.feedback?.trim() ?? "";
+          if (fb.length < 4) {
+            return jsonResponse({ error: "Field 'feedback' must be at least 4 characters." }, 400);
+          }
+          const profile = await appendOffVoiceFeedback(store, fb, nowIso);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, profile });
+        }
+
+        // POST /api/style/preview — Ephemeral A/B "Test My Voice" side-by-side comparison (ZERO DB writes!)
+        if (path === "/api/style/preview" && request.method === "POST") {
+          const body = await parseJsonBody<{
+            prompt?: string;
+            providerId?: string;
+            model?: string;
+          }>(request);
+          const prompt = body?.prompt?.trim() ?? "";
+          if (prompt.length < 4) {
+            return jsonResponse({ error: "Provide a test 'prompt' (at least 4 characters)." }, 400);
+          }
+          const providerId = body?.providerId?.trim() || syncedSettings?.providerId || undefined;
+          const model = body?.model?.trim() || syncedSettings?.model || undefined;
+          const preview = await previewStyleComparison(store, chatProvider, {
+            prompt,
+            providerId,
+            model,
+          });
+          return jsonResponse({ ok: true, ...preview });
+        }
+
+        // POST /api/style/profiles/:id/activate — 1-click Rollback or Draft Approval
+        const styleActMatch = path.match(/^\/api\/style\/profiles\/([^/]+)\/activate$/);
+        if (styleActMatch && request.method === "POST") {
+          const profileId = decodeURIComponent(styleActMatch[1]);
+          const activated = await rollbackStyleProfile(store, profileId, nowIso);
+          if (!activated) return jsonResponse({ error: "Style profile version not found." }, 404);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, profile: activated });
+        }
+
+        // POST /api/style/profiles/:id/reject — Reject a draft style profile
+        const styleRejMatch = path.match(/^\/api\/style\/profiles\/([^/]+)\/reject$/);
+        if (styleRejMatch && request.method === "POST") {
+          const profileId = decodeURIComponent(styleRejMatch[1]);
+          const rejected = await store.updateStyleProfileStatus(profileId, "rejected", nowIso);
+          if (!rejected) return jsonResponse({ error: "Style profile not found." }, 404);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, profile: rejected });
+        }
+
+        // PATCH /api/style/exemplars/:id — Toggle ideSafe / lockedByUser / archived or edit exemplar
+        const styleExMatch = path.match(/^\/api\/style\/exemplars\/([^/]+)$/);
+        if (styleExMatch && request.method === "PATCH") {
+          const exemplarId = decodeURIComponent(styleExMatch[1]);
+          const body = await parseJsonBody<{
+            ideSafe?: boolean;
+            lockedByUser?: boolean;
+            archived?: boolean;
+            cleanedText?: string;
+            genericAiContrast?: string;
+          }>(request);
+          if (!body) return jsonResponse({ error: "Invalid exemplar patch payload." }, 400);
+          const updated = await store.updateStyleExemplarFlags(exemplarId, body, nowIso);
+          if (!updated) return jsonResponse({ error: "Style exemplar not found." }, 404);
+          ctx.waitUntil(store.flushDailyWriteMeter(nowIso));
+          return jsonResponse({ ok: true, exemplar: updated });
+        }
+
         // POST /api/sync — Instant 1-click immutable delta commit to Private GitHub Vault
         if (path === "/api/sync" && request.method === "POST") {
           if (!config.enableGithubSync) {
@@ -1313,12 +1550,12 @@ export default {
   },
 
   /**
-   * Automated Cron Trigger (every 2 hours; 10ms CPU safe):
-   * 1. Runs lightweight Dreaming consolidation (respecting D1 60% write cap)
-   * 2. Commits tiny immutable English delta JSONL + PROFILE_ANCHOR.md to Private GitHub Repo (no-op if 0 new rows!)
+   * 2 Isolated Free Cron Triggers (5 allowed per account; independent 10ms CPU / 50 D1 queries each):
+   * - `"15 3 * * *"` (Daily 03:15 UTC): Adaptive Personal Style Profile incremental sync (user-chosen model only)
+   * - `"0 *\/2 * * *"` (Every 2 hours): Dreaming consolidation + immutable GitHub delta backup + STYLE_PROFILE.md
    */
   async scheduled(
-    _controller: ScheduledController,
+    controller: ScheduledController,
     env: CompanionEnv,
     ctx: ExecutionContext
   ): Promise<void> {
@@ -1334,6 +1571,23 @@ export default {
       );
       const cronEnv = mergeRequestKeys(env, null, syncedSettings);
       const cronConfig = loadConfig(cronEnv);
+
+      if (controller.cron === "15 3 * * *") {
+        // Dedicated daily Adaptive Style Sync Cron — isolated from backups & consolidation!
+        try {
+          const chatProvider = new MultiProviderChat(cronEnv, cronConfig);
+          await runStyleSyncPass(store, chatProvider, cronConfig, {
+            mode: "daily",
+            userActiveProviderId: syncedSettings?.providerId,
+            userActiveModel: syncedSettings?.model,
+            nowIso,
+          });
+        } catch {
+          // Never propagate Cron failure
+        }
+        await store.flushDailyWriteMeter(nowIso);
+        return;
+      }
 
       if (cronConfig.enableConsolidation) {
         const chatProvider = new MultiProviderChat(cronEnv, cronConfig);

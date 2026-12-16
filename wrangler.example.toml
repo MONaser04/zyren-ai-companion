@@ -23,11 +23,11 @@ migrations_dir = "migrations"
 [ai]
 binding = "AI"
 
-# 1 Free Cron Trigger (5 allowed per account, 10ms CPU):
-# Runs every 2 hours: skips in <1ms if 0 new rows; otherwise commits immutable delta JSONL to GitHub
-# and runs lightweight consolidation ("Dreaming") within the D1 60% daily write safety cap.
+# 2 Free Cron Triggers (5 allowed per account, isolated 10ms CPU / 50 D1 queries each):
+# 1) "0 */2 * * *" : Every 2h — Dreaming consolidation + immutable GitHub delta backup (0-cost no-op if 0 new rows)
+# 2) "15 3 * * *"  : Daily 03:15 UTC — Adaptive Personal Style Profile incremental sync (uses user's selected model only)
 [triggers]
-crons = ["0 */2 * * *"]
+crons = ["0 */2 * * *", "15 3 * * *"]
 
 [vars]
 ENABLE_SEMANTIC = "true"

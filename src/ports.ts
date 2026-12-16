@@ -115,6 +115,55 @@ export interface HarnessCheckpointRecord {
   updatedAt: string;
 }
 
+export type StyleProfileStatus = "draft" | "active" | "superseded" | "rejected" | "archived";
+export type StyleProfileCreator = "auto_sync" | "bootstrap" | "user_edit" | "rollback" | "import";
+export type StyleLang = "ar_en" | "en" | "other";
+export type StyleExemplarChannel = "pwa" | "voice" | "ide" | "manual_seed";
+
+export interface StyleProfileRecord {
+  id: string;
+  version: number;
+  status: StyleProfileStatus;
+  blueprintJson: string;
+  manualOverridesMd: string;
+  basePrompt: string;
+  sourceSampleCount: number;
+  createdBy: StyleProfileCreator;
+  createdAt: string;
+  updatedAt: string;
+  archived: number;
+  archivedAt?: string | null;
+}
+
+export interface StyleExemplarRecord {
+  id: string;
+  originHash: string;
+  lang: StyleLang;
+  sourceChannel: StyleExemplarChannel;
+  cleanedText: string;
+  genericAiContrast: string;
+  ideSafe: number;
+  lockedByUser: number;
+  score: number;
+  archived: number;
+  archivedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StyleIntakeRecord {
+  id: string;
+  contentHash: string;
+  harness: string;
+  workspace: string;
+  lang: StyleLang;
+  text: string;
+  consumed: number;
+  archived: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface RecallResult {
   fact: FactRecord;
   score: number;
@@ -210,6 +259,44 @@ export interface MemoryStore {
   insertPendingDiff(diff: PendingDiffRecord): Promise<void>;
   listPendingDiffs(status?: "pending" | "approved" | "rejected", limit?: number): Promise<PendingDiffRecord[]>;
   resolvePendingDiff(id: string, status: "approved" | "rejected", nowIso: string): Promise<PendingDiffRecord | null>;
+
+  // Adaptive Personal Style Profile (Zero-Delete, Language-Partitioned, Bounded IDE Intake)
+  listUserStyleEpisodes(opts: {
+    sinceTs?: string;
+    order?: "asc" | "desc";
+    limit: number;
+  }): Promise<EpisodeRecord[]>;
+  getActiveStyleProfile(): Promise<StyleProfileRecord | null>;
+  getStyleProfileById(id: string): Promise<StyleProfileRecord | null>;
+  listStyleProfiles(opts?: {
+    status?: StyleProfileStatus;
+    limit?: number;
+  }): Promise<StyleProfileRecord[]>;
+  listStyleProfilesSince(sinceIso: string, limit: number): Promise<StyleProfileRecord[]>;
+  getNextStyleProfileVersion(): Promise<number>;
+  insertStyleProfile(profile: StyleProfileRecord): Promise<void>;
+  activateStyleProfile(profileId: string, nowIso: string): Promise<StyleProfileRecord | null>;
+  updateStyleProfileStatus(
+    profileId: string,
+    status: StyleProfileStatus,
+    nowIso: string
+  ): Promise<StyleProfileRecord | null>;
+  upsertStyleExemplar(exemplar: StyleExemplarRecord): Promise<{ inserted: boolean }>;
+  listStyleExemplars(opts?: {
+    lang?: StyleLang;
+    ideSafeOnly?: boolean;
+    includeArchived?: boolean;
+    limit?: number;
+  }): Promise<StyleExemplarRecord[]>;
+  listStyleExemplarsSince(sinceIso: string, limit: number): Promise<StyleExemplarRecord[]>;
+  updateStyleExemplarFlags(
+    exemplarId: string,
+    fields: { ideSafe?: boolean; lockedByUser?: boolean; archived?: boolean; cleanedText?: string; genericAiContrast?: string },
+    nowIso: string
+  ): Promise<StyleExemplarRecord | null>;
+  insertStyleIntakeBatch(items: StyleIntakeRecord[]): Promise<{ insertedCount: number }>;
+  listPendingStyleIntake(limit: number): Promise<StyleIntakeRecord[]>;
+  markStyleIntakeConsumed(ids: string[], nowIso: string): Promise<void>;
 }
 
 /** Universal multimodal / document / binary attachment payload */
@@ -324,7 +411,10 @@ export interface VaultSyncResult {
   deltaPath?: string;
   factsExported: number;
   episodesExported: number;
+  styleProfilesExported?: number;
+  styleExemplarsExported?: number;
   profileUpdated: boolean;
+  styleProfileUpdated?: boolean;
   syncedAt: string;
 }
 

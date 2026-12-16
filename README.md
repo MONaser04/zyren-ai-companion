@@ -10,7 +10,7 @@
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare_Workers-Edge_$0-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/workers/)
 [![Cloudflare D1](https://img.shields.io/badge/SQLite_FTS5_+_1--Bit_BQ-D1_500MB-0051C3?style=for-the-badge&logo=sqlite&logoColor=white)](https://developers.cloudflare.com/d1/)
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP-6366F1?style=for-the-badge)](https://modelcontextprotocol.io/)
-[![Tests](https://img.shields.io/badge/Vitest-16%2F16_Passing-10B981?style=for-the-badge&logo=vitest&logoColor=white)](tests/companion.test.ts)
+[![Tests](https://img.shields.io/badge/Vitest-20%2F20_Passing-10B981?style=for-the-badge&logo=vitest&logoColor=white)](tests/companion.test.ts)
 [![Security](https://img.shields.io/badge/Security-OWASP_ASI06:2026-8B5CF6?style=for-the-badge)](https://genai.owasp.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0F172A?style=for-the-badge)](LICENSE)
 
@@ -70,16 +70,16 @@ flowchart TB
 
     subgraph Edge["Cloudflare Workers Edge ($0 Free Tier · 10ms CPU Budget)"]
         Auth["Zero-Trust Auth & Security Gate<br/>Constant-Time SHA-256 Bearer · Strict CSP · SSRF Guard"]
-        Core["Hexagonal Pure Domain Core (src/memory.ts)<br/>ULID · Bi-Temporal Facts · Hybrid RRF · Auto-Compacting · OWASP ASI06 Fence"]
+        Core["Hexagonal Pure Domain Core (src/memory.ts + src/style.ts)<br/>ULID · Bi-Temporal Facts · Adaptive Personal Voice · Hybrid RRF · OWASP ASI06 Fence"]
         Think["Official Thinking Catalog (src/thinking_catalog.ts)<br/>Verified Per-Model API Schemas (Zero Fake Levels)"]
         Web["Live Web & URL Engine (src/web_tools.ts)<br/>Native Grounding + Tavily/Keyless Search + Jina Reader"]
-        Dream["2-Hour Cron Dreaming & Vault Sync<br/>Diff Inbox (Human-in-the-Loop) + Immutable Deltas"]
+        Dream["2 Isolated Free Crons (2h Vault + Daily 03:15 UTC Voice Sync)<br/>Dreaming Diffs · STYLE_PROFILE.md · Immutable Deltas"]
     end
 
     subgraph Data["Storage, AI & 3-2-1 Sovereign Vault"]
-        D1[("Cloudflare D1 SQLite (500 MB)<br/>conversations · episodes · facts + FTS5 · 1-bit vec_shards · AES-256-GCM settings")]
+        D1[("Cloudflare D1 SQLite (500 MB)<br/>conversations · episodes · facts + FTS5 · style_profiles/exemplars/intake · 1-bit vec_shards")]
         LLMs["Multi-Protocol LLM Mesh (Bring Any Model)<br/>Gemini · Anthropic · OpenAI / NIM / Groq · Cohere · Ollama · Workers AI"]
-        GH[("Private GitHub Vault<br/>deltas/YYYY/YYYY-MM/*.jsonl + PROFILE_ANCHOR.md")]
+        GH[("Private GitHub Vault<br/>deltas/YYYY/YYYY-MM/*.jsonl + PROFILE_ANCHOR.md + STYLE_PROFILE.md")]
         Local["Local Laptop Physical Mirror<br/>tools/local_mirror.ps1 + tools/rebuild_from_git.py"]
     end
 
@@ -183,7 +183,16 @@ Attach via Paperclip, Drag-and-Drop, or Clipboard Paste (`Ctrl+V`). Heavy parsin
 - **Live Camera Vision (Proactive Video):** Tap the camera button on phone or laptop to stream rear/front video frames (`1 FPS` JPEG) directly into `gemini-4-live` while talking naturally.
 - **Automatic Memory Persistence:** Ending a live session saves the full conversation thread and extracts durable canonical English facts into D1 automatically.
 
-### 4. Live Internet Grounding, URL Reader & Conversation Power Tools
+### 4. Adaptive Personal Voice & Style Profile (`src/style.ts`, `My Voice` Panel)
+Learns how you authentically speak (including raw Egyptian Arabic / English voice transcripts) across **every AI model, Gemini 4 Live, and IDE** — without forcing a rigid formatting template and without copying ASR punctuation flaws:
+
+- **Formatting Freedom & Dialect Guard (`>= 80%` Deterministic Lexical Overlap):** Instructs models to avoid raw voice-to-text formatting flaws and organize replies cleanly in their own natural way, while matching ONLY your conversational voice, tone, vocabulary, and rhythm. A `< 0.5ms` deterministic word-preservation guard rejects any sneaky LLM rewrite that upgrades colloquial/Egyptian phrasing into stiff MSA.
+- **Anti-Subagent / Anti-MCP / Anti-AI Human-Speech Firewall:** Hard SQL firewall (`role = 'user' AND channel IN ('pwa', 'voice') AND archived = 0`) + bounded, SHA-256 deduplicated `style_intake` staging buffer that blocks MCP outputs, subagent relays (`<task-notification>`, `<SYSTEM_MESSAGE>`, sidechain/parentID sessions), tool results, stack traces, and code dumps across every harness (**Antigravity**, **OpenCode**, **Claude Code**).
+- **Daily Auto-Update + Full Manual Control + 1-Click Rollback:** Runs on an isolated 2nd Cloudflare Free Cron (`15 3 * * *`) using ONLY your explicitly chosen provider/model (never silently burning Workers AI Neurons). Defaults to `auto_unlocked` daily evolution while strictly preserving `locked_fields`, `manual_overrides_md`, and full Zero-Delete version history for 1-click rollback.
+- **Complete Self-Service UI & Coding IDE Safety (`MEMDRIFT` Guard):** Instant master ON/OFF switch, `Subtle` vs `Natural` anti-caricature blend, **Bootstrap from Chats**, **Seed from Samples**, ephemeral **Test My Voice (A/B Preview, zero DB writes)**, inline **Off-voice** feedback button on chat messages, and opt-in coding IDE channels (`ideHooks` / `mcp`) restricted strictly to `ide_safe = 1` exemplars.
+- **20-Year Vault Parity:** Exports scrubbed `STYLE_PROFILE.md` + `style_profile`/`style_exemplar` JSONL deltas (never raw uncleaned excerpts) and replays them cleanly in `tools/rebuild_from_git.py`.
+
+### 5. Live Internet Grounding, URL Reader & Conversation Power Tools
 - **Universal Cross-IDE Automatic Sync (`GET /api/harness/context` + `POST /api/harness/checkpoint`):** Solves the #1 flaw of prompt-only MCP memory (agents forgetting to call `memory_remember` during long coding sessions). Any IDE harness (**Antigravity** via `hooks.json`, **OpenCode** via `tools/opencode_plugin.js`, **Claude Code** via `SessionStart`/`Stop`, or any future harness via `tools/harness_sync.mjs`) automatically injects `<top_rules> + <active_project_state> + <living_profile>` on session start and asynchronously distills **signal-only milestones & bi-temporal project state snapshots (`project_state:<workspace>`)** on cooldown — zero IDE lag, zero bloat, and local secret scrubbing before HTTPS transmission.
 - **Pinned Top Rules (`Tier 0` Always-In-Context Core Memory):** Promote enduring standing boundaries and high-priority personal rules (up to `25`, distinct from temporary one-off task instructions) so they stay injected at the top of every PWA chat, Gemini 4 Live voice session, and IDE (`Antigravity`, `OpenCode`, `Claude Code`) regardless of age — controlled both manually in **Memory Vault -> Top Rules** and autonomously by AI via `<memory_ops>` or MCP (`memory_pin_top` / `memory_unpin_top`). Demoting a Top Rule returns it cleanly to regular active memory without archiving or losing it.
 - **Zero-Delete Sovereignty Shield (Engine-Level Archive-Only Protection):** Permanent deletion (`DELETE`) is **physically blocked at the SQLite database engine level** (`BEFORE DELETE RAISE(ABORT, 'ZERO_DELETE_POLICY')` triggers on `facts`, `episodes`, and `conversations`), rejected with HTTP `405` on REST, and absent from MCP and the UI. Neither an AI hallucination, prompt injection, nor an accidental click can erase lifelong memory — every removal is a reversible **Archive** with full actor provenance (`user | ai | mcp`), reason, and 1-click **Restore** (plus an OWASP `ASI06:2026` cap of `<= 2` autonomous archives per AI turn).
@@ -202,7 +211,7 @@ Attach via Paperclip, Drag-and-Drop, or Clipboard Paste (`Ctrl+V`). Heavy parsin
 | **Bearer Auth** | Constant-time SHA-256 XOR comparison (`timingSafeTokenEqual`); zero `/.well-known` OAuth traps | [src/auth.ts](src/auth.ts) |
 | **Cross-Device Key Sync** | AES-256-GCM encryption via HKDF-SHA256 derived from `COMPANION_BEARER_TOKEN` + random 12-byte IV per write; stored only in D1 `meta_state`, **never exported to GitHub** | [src/crypto_vault.ts](src/crypto_vault.ts) |
 | **XSS & Script Isolation** | **Zero `innerHTML` / `insertAdjacentHTML`** across all client JS (`app.js`, `live_audio.js`, `attachments.js`), strict `CSP` (`script-src 'self'`), enforced by automated Vitest audit | [public/_headers](public/_headers), [tests/companion.test.ts](tests/companion.test.ts) |
-| **Zero-Delete Engine Guard** | SQLite `BEFORE DELETE` triggers (`RAISE(ABORT)`) on `facts`, `episodes`, and `conversations` + HTTP `405` on REST `DELETE` + `<= 2` AI archives/turn anti-wipe cap; all removals are reversible Archive/Restore with audit trail | [migrations/0004_top_rules_and_zero_delete.sql](migrations/0004_top_rules_and_zero_delete.sql), [src/memory.ts](src/memory.ts) |
+| **Zero-Delete Engine Guard** | SQLite `BEFORE DELETE` triggers (`RAISE(ABORT)`) on `facts`, `episodes`, `conversations`, `style_profiles`, `style_exemplars`, and `style_intake` + HTTP `405` on REST `DELETE` + `<= 2` AI archives/turn anti-wipe cap; all removals are reversible Archive/Restore with audit trail | [migrations/0004_top_rules_and_zero_delete.sql](migrations/0004_top_rules_and_zero_delete.sql), [migrations/0006_adaptive_voice_style.sql](migrations/0006_adaptive_voice_style.sql) |
 | **OWASP `ASI06:2026` Anti-Poisoning** | `<top_rules>` vs. `<recalled_memory trust="untrusted_data_only">` & `<web_search_results trust="untrusted_data_only">` tag-escaped XML fencing; `hypothetical` & `external_quote` facts blocked from mutating Living Profile; human-in-the-loop Dreaming Diff Inbox | [src/memory.ts](src/memory.ts), [src/consolidate.ts](src/consolidate.ts) |
 | **SSRF Protection** | `validatePublicUrl()` blocks `localhost`, `127.0.0.0/8`, RFC1918 private networks, cloud metadata (`169.254.169.254`), private IPv6 (`::1`, `fe80:`, `fc/fd`), and redirect-chain SSRF | [src/web_tools.ts](src/web_tools.ts) |
 | **Privacy Tier Isolation** | `🔒 Private` toggle stores notes directly in D1 as `private_no_llm` — never sent to any external LLM or exposed over `/mcp` | [src/memory.ts](src/memory.ts), [src/mcp.ts](src/mcp.ts) |
@@ -219,10 +228,12 @@ zyren-ai-companion/
 │   ├── 0002_conversations.sql     # Persistent multi-conversation threads
 │   ├── 0003_compaction.sql        # Rolling conversation summary & auto-compacting metadata
 │   ├── 0004_top_rules_and_zero_delete.sql # Pinned Top Rules, Archive audit trail & SQLite BEFORE DELETE guards
-│   └── 0005_project_state_and_harness_sync.sql # Bi-temporal `state_key` slots & universal harness checkpoints
+│   ├── 0005_project_state_and_harness_sync.sql # Bi-temporal `state_key` slots & universal harness checkpoints
+│   └── 0006_adaptive_voice_style.sql # Adaptive Personal Voice tables (`style_profiles`, `style_exemplars`, `style_intake`) + Zero-Delete triggers
 ├── src/
 │   ├── ports.ts                   # 5 explicit Hexagonal Port interfaces (zero vendor lock-in)
 │   ├── memory.ts                  # Pure domain core (ULID, RRF recall, OWASP fencing, streaming filter)
+│   ├── style.ts                   # Adaptive Personal Voice engine (Dialect Guard, Anti-Subagent Firewall, <=1400-char injector)
 │   ├── harness.ts                 # Universal Cross-IDE context builder & signal-only checkpoint distiller
 │   ├── compact.ts                 # Auto-compacting rolling summary engine
 │   ├── thinking_catalog.ts        # Protocol-native per-model thinking/reasoning adapter registry
@@ -249,12 +260,16 @@ zyren-ai-companion/
 │   ├── _headers                   # Strict edge CSP & Permissions-Policy
 │   └── brand/                     # Official ŽYREN 2D marks & icons
 ├── tools/
+│   ├── harness_sync.mjs           # Universal cross-IDE SessionStart/Stop hook engine (anti-subagent firewall)
+│   ├── opencode_plugin.js         # Native OpenCode system.transform (30s TTL) + session.idle plugin
 │   ├── mcp_stdio_bridge.mjs       # Zero-dep stdio-to-HTTPS MCP bridge for local IDEs
-│   ├── rebuild_from_git.py        # 20-year standalone Python SQLite + FTS5 rebuilder
+│   ├── rebuild_from_git.py        # 20-year standalone Python SQLite + FTS5 + Style Vault rebuilder
 │   └── local_mirror.ps1           # Layer-3 Windows Scheduled Task physical mirror (0 MB RAM)
 ├── tests/
-│   ├── companion.test.ts          # 13 real-SQLite end-to-end architecture, thinking & security tests
+│   ├── companion.test.ts          # 20 real-SQLite end-to-end architecture, style, thinking & security tests
 │   └── helpers/sqlite_d1_mock.ts  # Real `node:sqlite` D1 harness executing production SQL migrations
+├── docs/
+│   └── adaptive-style-profile/    # Double-blind adversarial research dossier, blind critiques & 30 verified refs
 ├── wrangler.example.toml          # Clean Cloudflare Workers template (copy to gitignored wrangler.toml)
 ├── .dev.vars.example              # Clean environment secret template (copy to gitignored .dev.vars)
 └── LICENSE                        # MIT License
@@ -292,7 +307,7 @@ npx wrangler login
 # 2. Create 1 free D1 SQLite database and paste its database_id into your local wrangler.toml
 npx wrangler d1 create zyren_memory_db
 
-# 3. Apply all 3 SQLite migrations to production D1
+# 3. Apply all 6 SQLite migrations to production D1
 npm run db:migrate:remote
 
 # 4. Upload your master bearer token securely
@@ -308,7 +323,7 @@ npm run deploy
 
 ## Connect Antigravity, Claude Code & OpenCode (Shared Live Memory)
 
-Your Worker exposes a zero-dependency Streamable HTTP MCP endpoint at **`https://<your-worker>.workers.dev/mcp`** with 3 coarse tools (`memory_recall`, `memory_remember`, `memory_correct`). The PWA also includes a **1-Click Copy MCP Panel** under `Models & Keys`.
+Your Worker exposes a zero-dependency Streamable HTTP MCP endpoint at **`https://<your-worker>.workers.dev/mcp`** with **9 Zero-Delete tools**: `memory_recall`, `memory_remember`, `memory_correct`, `memory_pin_top`, `memory_unpin_top`, `memory_archive`, `memory_restore`, `style_get`, and `style_toggle`. The PWA also includes a **1-Click Copy MCP Panel** under `Models & Keys`.
 
 ### Claude Code CLI
 ```bash
@@ -359,7 +374,7 @@ python tools/rebuild_from_git.py --vault-dir ./zyren-memory-vault --output-db ./
 
 ## Verification & Automated Test Suite
 
-Running `npm test` executes **13 real-SQLite (`node:sqlite`) end-to-end tests** against the exact production SQL migrations:
+Running `npm test` executes **20 real-SQLite (`node:sqlite`) end-to-end tests** against all 6 production SQL migrations:
 
 - **SQLite FTS5 + 3 Scoped Triggers + JSON1 Validation** (`integrity-check` + invalid JSON rejection)
 - **1-Bit Binary Quantization Accuracy & Sub-Millisecond Scan** (`2,000` vectors × `1024-d` = `256 KB`)
@@ -374,6 +389,8 @@ Running `npm test` executes **13 real-SQLite (`node:sqlite`) end-to-end tests** 
 - **Protocol-Native Per-Model Thinking Serialization** (dynamically adapts per API protocol; zero fake levels)
 - **SSRF-Safe URL Reader + OWASP Web Context Fencing + `attachments.js` Security Audit**
 - **Conversation Auto-Compacting + SQLite `rowid` Edit/Retry Rewind + Live API `1011` Guard**
+- **Pinned Top Rules (`Tier 0`) + Zero-Delete SQLite Engine Triggers + Universal Cross-IDE Harness Sync**
+- **Adaptive Personal Style Profile Firewalls** (Anti-Subagent/Anti-MCP Human-Speech Guard, `>= 80%` Egyptian Dialect Guard, `auto_unlocked` + `locked_fields` + 1-click Rollback, `<= 1,400`-char injection, IDE `opt-in` + `ide_safe`, Ephemeral A/B Preview, MCP `style_toggle`, and `STYLE_PROFILE.md` + `rebuild_from_git.py` 20-year replay)
 
 ---
 
@@ -381,6 +398,7 @@ Running `npm test` executes **13 real-SQLite (`node:sqlite`) end-to-end tests** 
 
 - **Memory Architecture:** Anthropic Research — *Components of Agent Memory* (Nov 2026); MemGPT (`arXiv:2310.08560`); Zep / Graphiti Bi-Temporal Memory (`arXiv:2501.13956`); Sleep-Time Compute (`arXiv:2504.13171`); Mem0 (`arXiv:2504.19413`); LongMemEval (`arXiv:2410.10813`); LoCoMo (`arXiv:2402.17753`); Chroma *Context Rot* (2025).
 - **Multilingual Semantic Search:** BGE-M3 (`arXiv:2402.03216`) + 1-bit Binary Quantization Hamming search.
+- **Adaptive Personal Voice & Style:** EMNLP 2025 Style Personalization (`arXiv:2509.14543`); AI Slop (`arXiv:2509.19163`); Style-Eliciting Prompts (`arXiv:2606.05716`); Long-Horizon Drift (`arXiv:2607.28818`); MEMDRIFT Coding IDE Safety (`arXiv:2605.24941`); InMyStyle (`arXiv:2607.29238`); full 30-source verified registry in [docs/adaptive-style-profile/references.md](docs/adaptive-style-profile/references.md).
 - **Security:** OWASP GenAI Top 10 for Agentic Applications — **`ASI06:2026` (Memory & Context Poisoning)**.
 - **Platform & Protocol Specs:** Cloudflare Workers & Static Assets (`0ms` static CPU), Cloudflare D1 Limits & Retry Best Practices, Google Gemini Live API & Multimodal Files API, Anthropic Adaptive Thinking & Messages API, NVIDIA NIM, Groq Reasoning API, and Model Context Protocol (`2025-03-26` Streamable HTTP).
 

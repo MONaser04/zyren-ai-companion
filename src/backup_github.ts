@@ -7,6 +7,7 @@
 
 import type { CompanionEnv, FeatureConfig } from "./config";
 import type { MemoryStore, VaultExporter, VaultSyncResult } from "./ports";
+import { getStyleConfig, renderStyleProfileMarkdown } from "./style";
 
 /** Chunk-safe UTF-8 -> Base64 encoder (never overflows call stack on large strings). */
 export function utf8ToBase64(text: string): string {
@@ -111,26 +112,44 @@ export class GitHubVaultExporter implements VaultExporter {
     }
 
     const lastSync = (await store.getMeta("last_github_sync_ts")) ?? "1970-01-01T00:00:00.000Z";
-    const [facts, episodes, profile] = await Promise.all([
-      store.listFactsSince(lastSync, 250),
-      store.listEpisodesSince(lastSync, 250),
-      store.getProfile(),
-    ]);
+    const [facts, episodes, profile, styleProfiles, styleExemplars, activeStyle, styleCfg] =
+      await Promise.all([
+        store.listFactsSince(lastSync, 250),
+        store.listEpisodesSince(lastSync, 250),
+        store.getProfile(),
+        store.listStyleProfilesSince(lastSync, 50),
+        store.listStyleExemplarsSince(lastSync, 100),
+        store.getActiveStyleProfile(),
+        getStyleConfig(store),
+      ]);
 
     const profileChanged = Boolean(profile && profile.updatedAt > lastSync);
-    if (facts.length === 0 && episodes.length === 0 && !profileChanged) {
+    const styleChanged =
+      styleProfiles.length > 0 ||
+      styleExemplars.length > 0 ||
+      Boolean(styleCfg.versionUpdatedAt && styleCfg.versionUpdatedAt > lastSync);
+
+    if (facts.length === 0 && episodes.length === 0 && !profileChanged && !styleChanged) {
       return {
         synced: false,
         reason: "No new memories since last sync (0-cost no-op).",
         factsExported: 0,
         episodesExported: 0,
+        styleProfilesExported: 0,
+        styleExemplarsExported: 0,
         profileUpdated: false,
+        styleProfileUpdated: false,
         syncedAt: nowIso,
       };
     }
 
     let deltaPath: string | undefined;
-    if (facts.length > 0 || episodes.length > 0) {
+    if (
+      facts.length > 0 ||
+      episodes.length > 0 ||
+      styleProfiles.length > 0 ||
+      styleExemplars.length > 0
+    ) {
       const lines: string[] = [];
       for (const ep of episodes) {
         lines.push(JSON.stringify({ record_type: "episode", schema_version: 1, data: ep }));
@@ -138,11 +157,18 @@ export class GitHubVaultExporter implements VaultExporter {
       for (const f of facts) {
         lines.push(JSON.stringify({ record_type: "fact", schema_version: f.schemaVersion, data: f }));
       }
+      for (const sp of styleProfiles) {
+        lines.push(JSON.stringify({ record_type: "style_profile", schema_version: 1, data: sp }));
+      }
+      // NOTE: Only scrubbed `cleanedText` + `genericAiContrast` are exported; raw voice excerpts & `style_intake` are NEVER exported!
+      for (const se of styleExemplars) {
+        lines.push(JSON.stringify({ record_type: "style_exemplar", schema_version: 1, data: se }));
+      }
       deltaPath = buildDeltaPath(nowIso);
       await this.putFile(
         deltaPath,
         lines.join("\n") + "\n",
-        `chore(vault): sync delta (${facts.length} facts, ${episodes.length} episodes)`
+        `chore(vault): sync delta (${facts.length} facts, ${episodes.length} episodes, ${styleProfiles.length} style profiles)`
       );
     }
 
@@ -158,11 +184,28 @@ export class GitHubVaultExporter implements VaultExporter {
       profileUpdated = true;
     }
 
+    let styleProfileUpdated = false;
+    if (styleChanged && activeStyle) {
+      const activeExemplars = await store.listStyleExemplars({ limit: 24 });
+      const styleMd = renderStyleProfileMarkdown(activeStyle, activeExemplars, styleCfg);
+      const sha = await this.getFileSha("STYLE_PROFILE.md");
+      await this.putFile(
+        "STYLE_PROFILE.md",
+        styleMd,
+        `chore(vault): update STYLE_PROFILE.md (v${activeStyle.version})`,
+        sha
+      );
+      styleProfileUpdated = true;
+    }
+
     // Advance watermarks only after GitHub commits succeed
     const maxTs = [
       ...facts.map((f) => f.updatedAt),
       ...episodes.map((e) => e.updatedAt),
+      ...styleProfiles.map((sp) => sp.updatedAt),
+      ...styleExemplars.map((se) => se.updatedAt),
       profile?.updatedAt ?? "",
+      styleCfg.versionUpdatedAt ?? "",
       nowIso,
     ]
       .filter(Boolean)
@@ -177,7 +220,10 @@ export class GitHubVaultExporter implements VaultExporter {
       deltaPath,
       factsExported: facts.length,
       episodesExported: episodes.length,
+      styleProfilesExported: styleProfiles.length,
+      styleExemplarsExported: styleExemplars.length,
       profileUpdated,
+      styleProfileUpdated,
       syncedAt: nowIso,
     };
   }

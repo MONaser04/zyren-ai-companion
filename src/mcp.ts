@@ -28,6 +28,7 @@ import type {
   MemoryStore,
   SemanticEngine,
 } from "./ports";
+import { buildVoiceStylePrompt, getStyleConfig, saveStyleConfig } from "./style";
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -65,6 +66,12 @@ const MCP_TOOLS = [
           type: "boolean",
           description:
             "When true, also returns matching archived facts so they can be inspected or restored via memory_restore.",
+          default: false,
+        },
+        include_style: {
+          type: "boolean",
+          description:
+            "Optional: when true, also returns the compiled <user_voice_style> block (omitted by default to avoid double-injection when IDE SessionStart hooks are active).",
           default: false,
         },
       },
@@ -243,6 +250,52 @@ const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: "style_get",
+    description:
+      "Read the user's Adaptive Personal Style Profile configuration and compiled <user_voice_style> block (read-only; OWASP ASI06 safe). Use when asked about voice/style settings or to inspect the active style guidance.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        user_message_hint: {
+          type: "string",
+          description: "Optional sample message to match script (Arabic/English) exemplars.",
+        },
+        force_include: {
+          type: "boolean",
+          description: "Return compiled style block even if currently toggled off.",
+          default: false,
+        },
+      },
+    },
+  },
+  {
+    name: "style_toggle",
+    description:
+      "Instantly enable or disable the user's Adaptive Personal Style Profile (or toggle IDE/MCP channels or intensity between 'subtle' and 'natural'). Never mutates profile blueprint or exemplars (OWASP ASI06 safe). When turning OFF, immediately obey the returned in_session_directive.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        enabled: {
+          type: "boolean",
+          description: "Master ON/OFF switch for adaptive personal voice style.",
+        },
+        intensity: {
+          type: "string",
+          enum: ["subtle", "natural"],
+          description: "Optional style blend strength ('subtle' or 'natural').",
+        },
+        ide_hooks: {
+          type: "boolean",
+          description: "Optional toggle for injecting voice style into coding IDE SessionStart hooks.",
+        },
+        mcp_channel: {
+          type: "boolean",
+          description: "Optional toggle for MCP voice style channel.",
+        },
+      },
+    },
+  },
 ];
 
 function rpcResult(id: string | number | null | undefined, result: unknown): Response {
@@ -348,25 +401,32 @@ export class McpChannelAdapter implements ChannelAdapter {
         const space = args.space ? normalizeSpaceSlug(String(args.space)) : undefined;
         const limit = Math.max(1, Math.min(20, Number(args.limit ?? 8)));
         const includeArchived = Boolean(args.include_archived);
+        const includeStyle = Boolean(args.include_style);
 
-        const [topRules, projectStates, profile, hits, spaces, archivedHits] = await Promise.all([
-          this.store.listTopRules({ includePrivate: false, limit: MAX_TOP_RULES }),
-          this.store.listActiveProjectStates(12),
-          this.store.getProfile(),
-          recallMemories(this.store, this.semantic, this.config, {
-            query,
-            space,
-            includePrivate: false, // NEVER expose private_no_llm over external MCP!
-            limit,
-          }),
-          this.store.listSpaces(),
-          includeArchived
-            ? this.store.listArchivedFacts({ query, space, limit: Math.min(limit, 15) })
-            : Promise.resolve([]),
-        ]);
+        const [topRules, projectStates, profile, hits, spaces, archivedHits, styleCfg, voiceStyle] =
+          await Promise.all([
+            this.store.listTopRules({ includePrivate: false, limit: MAX_TOP_RULES }),
+            this.store.listActiveProjectStates(12),
+            this.store.getProfile(),
+            recallMemories(this.store, this.semantic, this.config, {
+              query,
+              space,
+              includePrivate: false, // NEVER expose private_no_llm over external MCP!
+              limit,
+            }),
+            this.store.listSpaces(),
+            includeArchived
+              ? this.store.listArchivedFacts({ query, space, limit: Math.min(limit, 15) })
+              : Promise.resolve([]),
+            getStyleConfig(this.store),
+            includeStyle
+              ? buildVoiceStylePrompt(this.store, { channel: "mcp", userMessage: query })
+              : Promise.resolve({ active: false, block: "", exemplarCount: 0 }),
+          ]);
 
         const payload: Record<string, unknown> = {
           zero_delete_policy: true,
+          style_enabled: styleCfg.enabled,
           top_rules: topRules.map((t) => ({
             id: t.id,
             space: t.space,
@@ -394,6 +454,9 @@ export class McpChannelAdapter implements ChannelAdapter {
             score: Number(h.score.toFixed(4)),
           })),
         };
+        if (includeStyle && voiceStyle.active && voiceStyle.block) {
+          payload.voice_style_block = voiceStyle.block;
+        }
         if (includeArchived) {
           payload.archived_matches = archivedHits
             .filter((f) => f.privacyTier !== "private_no_llm")
@@ -820,6 +883,87 @@ export class McpChannelAdapter implements ChannelAdapter {
             },
           ],
           isError: !restored,
+        });
+      }
+
+      if (toolName === "style_get") {
+        const hint = typeof args.user_message_hint === "string" ? args.user_message_hint : undefined;
+        const forceInclude = Boolean(args.force_include);
+        const [cfg, activeProfile, compiled] = await Promise.all([
+          getStyleConfig(this.store),
+          this.store.getActiveStyleProfile(),
+          buildVoiceStylePrompt(this.store, {
+            channel: "mcp",
+            userMessage: hint,
+            forceInclude,
+          }),
+        ]);
+        return rpcResult(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  enabled: cfg.enabled,
+                  intensity: cfg.intensity,
+                  sync_mode: cfg.syncMode,
+                  auto_sync_daily: cfg.autoSyncDaily,
+                  channels: cfg.channels,
+                  active_version: activeProfile?.version ?? null,
+                  last_sync_at: cfg.lastSyncAt,
+                  voice_style_active: compiled.active,
+                  voice_style_block: compiled.block,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+          isError: false,
+        });
+      }
+
+      if (toolName === "style_toggle") {
+        const cur = await getStyleConfig(this.store);
+        const nextChannels = { ...cur.channels };
+        if (typeof args.ide_hooks === "boolean") nextChannels.ideHooks = args.ide_hooks;
+        if (typeof args.mcp_channel === "boolean") nextChannels.mcp = args.mcp_channel;
+
+        const updated = await saveStyleConfig(
+          this.store,
+          {
+            enabled: typeof args.enabled === "boolean" ? args.enabled : cur.enabled,
+            intensity:
+              args.intensity === "subtle" || args.intensity === "natural"
+                ? args.intensity
+                : cur.intensity,
+            channels: nextChannels,
+          },
+          nowIso
+        );
+
+        const inSessionDirective = !updated.enabled
+          ? "IN-SESSION OVERRIDE: Personal voice style is now OFF. Immediately stop mirroring the user's personal voice style for the rest of this session and respond in neutral standard style."
+          : "Personal voice style is now ON. Honor <user_voice_style> while preserving <top_rules>, formatting rules, and full technical rigor.";
+
+        return rpcResult(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  ok: true,
+                  enabled: updated.enabled,
+                  intensity: updated.intensity,
+                  channels: updated.channels,
+                  in_session_directive: inSessionDirective,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+          isError: false,
         });
       }
 

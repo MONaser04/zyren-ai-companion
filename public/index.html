@@ -83,6 +83,11 @@
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>
           <span>Living Profile</span>
         </button>
+        <button class="side-item" data-view="voice" type="button">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10v4"/><path d="M8 6v12"/><path d="M12 3v18"/><path d="M16 6v12"/><path d="M20 10v4"/></svg>
+          <span>My Voice</span>
+          <span id="voice-active-dot" class="status-dot ok hidden" title="Personal Voice Style is ON"></span>
+        </button>
         <button class="side-item" data-view="diffs" type="button">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
           <span>Dreaming Inbox</span>
@@ -481,6 +486,204 @@
           </div>
           <div class="frame-card profile-wrap">
             <textarea id="profile-editor" class="profile-editor" rows="18"></textarea>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3B: ADAPTIVE PERSONAL VOICE & STYLE PROFILE -->
+      <section id="view-voice" class="view">
+        <div class="view-container">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">ADAPTIVE PERSONAL VOICE · ZERO-DELETE VERSIONED</div>
+              <div class="inline-row">
+                <h2>My Voice &amp; Style</h2>
+                <span id="voice-status-badge" class="mini-badge">OFF</span>
+              </div>
+              <p id="voice-subtitle" class="muted">
+                Mirrors your authentic conversational voice and dialect while keeping replies cleanly formatted — never copying raw voice-transcript flaws.
+              </p>
+            </div>
+            <div class="inline-row voice-head-actions">
+              <button id="btn-voice-bootstrap" type="button" class="btn btn-ghost btn-sm" title="Analyze your last 60 PWA & Voice messages immediately">Bootstrap from Chats</button>
+              <button id="btn-voice-sync-now" type="button" class="btn btn-ghost btn-sm" title="Run incremental style learning pass now">Sync Now</button>
+              <button id="btn-voice-master-toggle" type="button" class="btn btn-primary btn-sm">Enable Voice Style</button>
+            </div>
+          </div>
+
+          <div class="settings-grid">
+            <!-- CONTROLS & CHANNELS CARD -->
+            <div class="frame-card setting-card setting-card-wide">
+              <div class="card-title-row">
+                <h3>Voice Controls &amp; Channel Routing</h3>
+                <span id="voice-sync-meta" class="mono-muted">Not synced yet</span>
+              </div>
+
+              <div class="voice-controls-grid">
+                <div>
+                  <label class="field-label">BLEND INTENSITY</label>
+                  <div id="voice-intensity-seg" class="segmented">
+                    <button type="button" class="seg-btn" data-intensity="subtle">Subtle</button>
+                    <button type="button" class="seg-btn active" data-intensity="natural">Natural</button>
+                  </div>
+                  <p class="popover-note">Anti-caricature scale: Subtle lightly aligns cadence; Natural mirrors your real voice without parody.</p>
+                </div>
+
+                <div>
+                  <label class="field-label" for="voice-sync-mode">DAILY LEARNING MODE</label>
+                  <select id="voice-sync-mode" class="input input-sm">
+                    <option value="auto_unlocked">Auto-Update Daily (Recommended — 1-click rollback)</option>
+                    <option value="review_draft">Save as Draft for Manual Approval</option>
+                    <option value="manual_only">Paused (Manual Sync Only)</option>
+                  </select>
+                  <p class="popover-note">Runs on an isolated daily Cron (03:15 UTC) using only your chosen model. Locked fields are never overwritten.</p>
+                </div>
+
+                <div>
+                  <label class="field-label" for="voice-sync-provider">SYNC PROVIDER</label>
+                  <select id="voice-sync-provider" class="input input-sm"></select>
+                  <label class="field-label mt-6" for="voice-sync-model">SYNC MODEL (OPTIONAL OVERRIDE)</label>
+                  <input id="voice-sync-model" type="text" class="input input-sm" placeholder="Leave blank to use your active chat model" />
+                </div>
+              </div>
+
+              <div class="voice-channels-row">
+                <span class="field-label">ACTIVE CHANNELS:</span>
+                <button id="btn-ch-pwa" type="button" class="chip-btn active" aria-pressed="true">PWA Chat</button>
+                <button id="btn-ch-live" type="button" class="chip-btn active" aria-pressed="true">Gemini 4 Live</button>
+                <button id="btn-ch-ide" type="button" class="chip-btn" aria-pressed="false" title="Opt-in for Antigravity / OpenCode / Claude Code (only IDE-safe exemplars injected)">IDE Hooks (Opt-In)</button>
+                <button id="btn-ch-mcp" type="button" class="chip-btn" aria-pressed="false" title="Opt-in for external MCP clients">MCP Channel (Opt-In)</button>
+                <button id="btn-voice-save-config" type="button" class="btn btn-primary btn-xs">Save Settings</button>
+              </div>
+            </div>
+
+            <!-- TEST MY VOICE (EPHEMERAL A/B PREVIEW — ZERO DB WRITES) -->
+            <div class="frame-card setting-card setting-card-wide">
+              <div class="card-title-row">
+                <h3>Test My Voice (Live A/B Preview)</h3>
+                <span class="mini-badge ok">Zero DB Writes</span>
+              </div>
+              <p class="muted">Compare a neutral baseline reply against your active Voice Profile side-by-side on any prompt.</p>
+              <div class="inline-row">
+                <input id="voice-preview-input" type="text" class="input input-sm flex-1" dir="auto" placeholder="Type a sample question (Arabic or English) to compare..." />
+                <button id="btn-voice-preview" type="button" class="btn btn-primary btn-sm">Compare A/B</button>
+              </div>
+              <div id="voice-preview-results" class="two-col mt-6 hidden">
+                <div class="voice-ab-box">
+                  <div class="mono-label">GENERIC AI BASELINE</div>
+                  <div id="voice-preview-baseline" class="voice-ab-body"></div>
+                </div>
+                <div class="voice-ab-box voice-ab-styled">
+                  <div class="mono-label">YOUR VOICE PROFILE</div>
+                  <div id="voice-preview-styled" class="voice-ab-body"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- SEED SAMPLES CARD -->
+            <div class="frame-card setting-card">
+              <div class="card-title-row">
+                <h3>Seed from Raw Samples</h3>
+                <span id="voice-intake-badge" class="mini-badge">0 IDE queued</span>
+              </div>
+              <p class="muted">Paste 1–5 real messages or voice transcripts (separated by blank lines) to teach your voice immediately.</p>
+              <textarea id="voice-seed-input" class="input voice-textarea" rows="5" dir="auto" placeholder="Paste authentic messages you wrote or spoke (separate samples with a blank line)..."></textarea>
+              <div class="inline-row mt-6">
+                <button id="btn-voice-seed" type="button" class="btn btn-primary btn-sm">Learn from Samples</button>
+              </div>
+            </div>
+
+            <!-- LOCKED MANUAL OVERRIDES CARD -->
+            <div class="frame-card setting-card">
+              <div class="card-title-row">
+                <h3>Manual Rules &amp; Off-Voice Guardrails</h3>
+                <span class="mini-badge ok">Auto-Sync Immune</span>
+              </div>
+              <p class="muted">Permanent voice guidance and anti-patterns. Daily auto-sync NEVER overwrites this box.</p>
+              <textarea id="voice-manual-overrides" class="input voice-textarea" rows="5" dir="auto" placeholder="- Keep Egyptian phrasing natural, never stiff MSA&#10;- Avoid filler intros or excessive praise"></textarea>
+              <div class="inline-row mt-6">
+                <button id="btn-voice-save-profile" type="button" class="btn btn-primary btn-sm">Save Blueprint &amp; Rules</button>
+              </div>
+            </div>
+
+            <!-- LANGUAGE-PARTITIONED BLUEPRINT EDITOR -->
+            <div class="frame-card setting-card setting-card-wide">
+              <div class="card-title-row">
+                <h3>Style Blueprint (Language-Partitioned)</h3>
+                <div id="voice-lang-tabs" class="segmented segmented-sm">
+                  <button type="button" class="seg-btn active" data-bp-lang="ar_en">Arabic / Egyptian Mix</button>
+                  <button type="button" class="seg-btn" data-bp-lang="en">English</button>
+                </div>
+              </div>
+              <p class="muted">Edit any trait manually and lock fields so daily auto-sync preserves your exact wording.</p>
+
+              <div class="voice-bp-grid">
+                <div>
+                  <div class="voice-field-head">
+                    <label class="field-label" for="bp-voice-summary">VOICE SUMMARY</label>
+                    <label class="lock-toggle"><input id="lock-voice-summary" type="checkbox" /> Lock</label>
+                  </div>
+                  <textarea id="bp-voice-summary" class="input input-sm" rows="2" dir="auto"></textarea>
+                </div>
+                <div>
+                  <div class="voice-field-head">
+                    <label class="field-label" for="bp-tone-rhythm">TONE &amp; RHYTHM</label>
+                    <label class="lock-toggle"><input id="lock-tone-rhythm" type="checkbox" /> Lock</label>
+                  </div>
+                  <textarea id="bp-tone-rhythm" class="input input-sm" rows="2" dir="auto"></textarea>
+                </div>
+                <div>
+                  <div class="voice-field-head">
+                    <label class="field-label" for="bp-directness">REASONING &amp; DIRECTNESS</label>
+                    <label class="lock-toggle"><input id="lock-directness" type="checkbox" /> Lock</label>
+                  </div>
+                  <textarea id="bp-directness" class="input input-sm" rows="2" dir="auto"></textarea>
+                </div>
+                <div>
+                  <div class="voice-field-head">
+                    <label class="field-label" for="bp-lexical">LEXICAL HABITS (ONE PER LINE)</label>
+                    <label class="lock-toggle"><input id="lock-lexical" type="checkbox" /> Lock</label>
+                  </div>
+                  <textarea id="bp-lexical" class="input input-sm" rows="3" dir="auto"></textarea>
+                </div>
+                <div>
+                  <div class="voice-field-head">
+                    <label class="field-label" for="bp-anti">ANTI-PATTERNS TO AVOID (ONE PER LINE)</label>
+                    <label class="lock-toggle"><input id="lock-anti" type="checkbox" /> Lock</label>
+                  </div>
+                  <textarea id="bp-anti" class="input input-sm" rows="3" dir="auto"></textarea>
+                </div>
+                <div>
+                  <div class="voice-field-head">
+                    <label class="field-label" for="bp-global-anti">GLOBAL AI-SLOP ANTI-PATTERNS</label>
+                    <label class="lock-toggle"><input id="lock-global-anti" type="checkbox" /> Lock</label>
+                  </div>
+                  <textarea id="bp-global-anti" class="input input-sm" rows="3" dir="auto"></textarea>
+                </div>
+              </div>
+              <div class="inline-row mt-6">
+                <button id="btn-voice-save-bp" type="button" class="btn btn-primary btn-sm">Save Blueprint Changes</button>
+              </div>
+            </div>
+
+            <!-- VERIFIED VOICE-CLEANED EXEMPLARS -->
+            <div class="frame-card setting-card setting-card-wide">
+              <div class="card-title-row">
+                <h3>Verified Voice-Cleaned Exemplars &amp; Contrastive Pairs</h3>
+                <span class="mini-badge ok">>= 80% Dialect Guard</span>
+              </div>
+              <p class="muted">Real cleaned samples verified to preserve your exact dialectal words (punctuation fixed only). Mark clean technical samples as <strong>IDE-Safe</strong> for coding IDEs.</p>
+              <div id="voice-exemplars-list" class="card-stack"></div>
+            </div>
+
+            <!-- VERSION HISTORY & 1-CLICK ROLLBACK -->
+            <div class="frame-card setting-card setting-card-wide">
+              <div class="card-title-row">
+                <h3>Version History &amp; 1-Click Rollback</h3>
+                <span class="mini-badge">Zero-Delete History</span>
+              </div>
+              <div id="voice-history-list" class="card-stack"></div>
+            </div>
           </div>
         </div>
       </section>

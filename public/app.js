@@ -129,6 +129,9 @@
     liveMuted: false,
     liveCameraActive: false,
     liveMsgNodes: new Map(),
+    styleState: null,
+    styleBpLang: "ar_en",
+    styleBlueprintDraft: null,
   };
 
   const el = (id) => document.getElementById(id);
@@ -797,6 +800,30 @@
           downloadTextFile(`zyren-reply-${Date.now()}.md`, text);
         })
       );
+      const offVoiceBtn = document.createElement("button");
+      offVoiceBtn.type = "button";
+      offVoiceBtn.className = "msg-offvoice-btn";
+      offVoiceBtn.textContent = "Off-voice";
+      offVoiceBtn.title = "Flag tone/style as off-voice or too much — locks a permanent anti-pattern rule";
+      offVoiceBtn.addEventListener("click", async () => {
+        const note = window.prompt(
+          "What felt off-voice in this reply? (e.g. 'Too formal MSA', 'Avoid robotic intros', 'Too much slang')"
+        );
+        if (!note || !note.trim()) return;
+        try {
+          await apiFetch("/api/style/feedback", {
+            method: "POST",
+            body: JSON.stringify({ feedback: note.trim() }),
+          });
+          showToast("Locked into your Voice Guardrails.");
+          if (state.currentView === "voice") {
+            await loadVoiceStyleView();
+          }
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+      acts.appendChild(offVoiceBtn);
       footer.appendChild(acts);
     }
 
@@ -1001,6 +1028,8 @@
     el("sidebar-backdrop").classList.add("hidden");
     if (viewName === "memories") {
       loadFacts().catch((err) => showToast(err.message));
+    } else if (viewName === "voice") {
+      loadVoiceStyleView().catch((err) => showToast(err.message));
     }
   }
 
@@ -1995,6 +2024,10 @@
 
     renderSpaces(data.spaces || []);
     renderDiffs(data.pendingDiffs || []);
+    if (data.style?.config) {
+      const dot = el("voice-active-dot");
+      if (dot) dot.classList.toggle("hidden", !data.style.config.enabled);
+    }
 
     if (renderChat) {
       const feed = el("chat-feed");
@@ -3091,6 +3124,542 @@
             : res.reason || "Nothing new to sync."
         );
         await refreshBootstrap(false);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    wireVoiceStyleEvents();
+  }
+
+  /* =====================================================================
+     ADAPTIVE PERSONAL VOICE & STYLE PROFILE (`#view-voice`, ZERO innerHTML!)
+     ===================================================================== */
+  function emptyVoiceBlueprint() {
+    return {
+      ar_en: { voice_summary: "", tone_rhythm: "", lexical_habits: [], directness_logic: "", anti_patterns: [] },
+      en: { voice_summary: "", tone_rhythm: "", lexical_habits: [], directness_logic: "", anti_patterns: [] },
+      global_anti_patterns: [],
+      locked_fields: [],
+    };
+  }
+
+  function flushCurrentBpLangToDraft() {
+    if (!state.styleBlueprintDraft) state.styleBlueprintDraft = emptyVoiceBlueprint();
+    const lang = state.styleBpLang === "en" ? "en" : "ar_en";
+    const splitLines = (v) =>
+      String(v || "")
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+    state.styleBlueprintDraft[lang] = {
+      voice_summary: el("bp-voice-summary").value.trim(),
+      tone_rhythm: el("bp-tone-rhythm").value.trim(),
+      directness_logic: el("bp-directness").value.trim(),
+      lexical_habits: splitLines(el("bp-lexical").value),
+      anti_patterns: splitLines(el("bp-anti").value),
+    };
+    state.styleBlueprintDraft.global_anti_patterns = splitLines(el("bp-global-anti").value);
+
+    const locks = new Set(state.styleBlueprintDraft.locked_fields || []);
+    const syncLock = (key, checked) => {
+      if (checked) locks.add(key);
+      else locks.delete(key);
+    };
+    syncLock(`${lang}.voice_summary`, el("lock-voice-summary").checked);
+    syncLock(`${lang}.tone_rhythm`, el("lock-tone-rhythm").checked);
+    syncLock(`${lang}.directness_logic`, el("lock-directness").checked);
+    syncLock(`${lang}.lexical_habits`, el("lock-lexical").checked);
+    syncLock(`${lang}.anti_patterns`, el("lock-anti").checked);
+    syncLock("global_anti_patterns", el("lock-global-anti").checked);
+    state.styleBlueprintDraft.locked_fields = Array.from(locks);
+  }
+
+  function renderBpLangFields() {
+    const bp = state.styleBlueprintDraft || emptyVoiceBlueprint();
+    const lang = state.styleBpLang === "en" ? "en" : "ar_en";
+    const traits = bp[lang] || emptyVoiceBlueprint()[lang];
+    const locks = new Set(bp.locked_fields || []);
+
+    el("bp-voice-summary").value = traits.voice_summary || "";
+    el("bp-tone-rhythm").value = traits.tone_rhythm || "";
+    el("bp-directness").value = traits.directness_logic || "";
+    el("bp-lexical").value = (traits.lexical_habits || []).join("\n");
+    el("bp-anti").value = (traits.anti_patterns || []).join("\n");
+    el("bp-global-anti").value = (bp.global_anti_patterns || []).join("\n");
+
+    el("lock-voice-summary").checked = locks.has(`${lang}.voice_summary`);
+    el("lock-tone-rhythm").checked = locks.has(`${lang}.tone_rhythm`);
+    el("lock-directness").checked = locks.has(`${lang}.directness_logic`);
+    el("lock-lexical").checked = locks.has(`${lang}.lexical_habits`);
+    el("lock-anti").checked = locks.has(`${lang}.anti_patterns`);
+    el("lock-global-anti").checked = locks.has("global_anti_patterns");
+
+    document.querySelectorAll("#voice-lang-tabs .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.bpLang === lang);
+    });
+  }
+
+  function populateVoiceSyncProviderSelect(selectedId) {
+    const sel = el("voice-sync-provider");
+    if (!sel) return;
+    clearNode(sel);
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = "Use Active Chat Provider & Model (Default)";
+    sel.appendChild(defOpt);
+    for (const p of state.providers || []) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = `${p.label}${p.available ? "" : " (add key)"}`;
+      if (p.id === selectedId) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  }
+
+  function renderVoiceStyleState(data) {
+    state.styleState = data;
+    const cfg = data.config || {};
+    const active = data.activeProfile || null;
+    state.styleBlueprintDraft = data.activeBlueprint
+      ? JSON.parse(JSON.stringify(data.activeBlueprint))
+      : emptyVoiceBlueprint();
+
+    const dot = el("voice-active-dot");
+    if (dot) dot.classList.toggle("hidden", !cfg.enabled);
+
+    const badge = el("voice-status-badge");
+    badge.textContent = cfg.enabled
+      ? `ON${active ? ` · v${active.version}` : ""}`
+      : active
+        ? `OFF · v${active.version}`
+        : "OFF · Not Trained Yet";
+    badge.className = `mini-badge ${cfg.enabled ? "ok" : ""}`;
+
+    const masterBtn = el("btn-voice-master-toggle");
+    masterBtn.textContent = cfg.enabled ? "Turn Voice OFF" : "Enable Voice Style";
+    masterBtn.className = cfg.enabled ? "btn btn-danger btn-sm" : "btn btn-primary btn-sm";
+
+    const syncMeta = el("voice-sync-meta");
+    syncMeta.textContent = cfg.lastSyncAt
+      ? `Last sync: ${cfg.lastSyncAt.slice(0, 16).replace("T", " ")} (${cfg.lastSyncStatus || "ok"})`
+      : "Not synced yet — click Bootstrap from Chats or paste samples";
+
+    el("voice-intake-badge").textContent = `${data.pendingIntakeCount || 0} IDE queued`;
+
+    document.querySelectorAll("#voice-intensity-seg .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.intensity === (cfg.intensity || "natural"));
+    });
+
+    el("voice-sync-mode").value = !cfg.autoSyncDaily
+      ? "manual_only"
+      : cfg.syncMode === "review_draft"
+        ? "review_draft"
+        : "auto_unlocked";
+
+    populateVoiceSyncProviderSelect(cfg.syncProviderId || "");
+    el("voice-sync-model").value = cfg.syncModel || "";
+
+    const setChBtn = (id, on) => {
+      const b = el(id);
+      if (!b) return;
+      b.classList.toggle("active", Boolean(on));
+      b.setAttribute("aria-pressed", String(Boolean(on)));
+    };
+    setChBtn("btn-ch-pwa", cfg.channels?.pwa !== false);
+    setChBtn("btn-ch-live", cfg.channels?.liveVoice !== false);
+    setChBtn("btn-ch-ide", Boolean(cfg.channels?.ideHooks));
+    setChBtn("btn-ch-mcp", Boolean(cfg.channels?.mcp));
+
+    el("voice-manual-overrides").value = active?.manualOverridesMd || "";
+    renderBpLangFields();
+    renderVoiceExemplars(data.exemplars || []);
+    renderVoiceHistory(data.history || []);
+  }
+
+  function renderVoiceExemplars(exemplars) {
+    const list = el("voice-exemplars-list");
+    clearNode(list);
+    if (!exemplars || exemplars.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent =
+        "No verified exemplars yet. Click 'Bootstrap from Chats' or paste raw samples above to extract authentic dialect-preserved voice anchors.";
+      list.appendChild(empty);
+      return;
+    }
+    for (const ex of exemplars) {
+      const card = document.createElement("div");
+      card.className = "frame-card item-card";
+
+      const head = document.createElement("div");
+      head.className = "item-head";
+
+      const left = document.createElement("div");
+      left.className = "inline-row";
+      const langBadge = document.createElement("span");
+      langBadge.className = "mini-badge ok";
+      langBadge.textContent = ex.lang === "ar_en" ? "AR / EG MIX" : ex.lang.toUpperCase();
+      left.appendChild(langBadge);
+
+      const chBadge = document.createElement("span");
+      chBadge.className = "mini-badge";
+      chBadge.textContent = ex.sourceChannel;
+      left.appendChild(chBadge);
+
+      if (ex.ideSafe === 1) {
+        const ideBadge = document.createElement("span");
+        ideBadge.className = "mini-badge top-badge";
+        ideBadge.textContent = "IDE-SAFE";
+        left.appendChild(ideBadge);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "inline-row";
+
+      const ideBtn = document.createElement("button");
+      ideBtn.type = "button";
+      ideBtn.className = `btn btn-xs ${ex.ideSafe === 1 ? "btn-ok" : "btn-ghost"}`;
+      ideBtn.textContent = ex.ideSafe === 1 ? "IDE-Safe: ON" : "IDE-Safe: OFF";
+      ideBtn.addEventListener("click", async () => {
+        try {
+          await apiFetch(`/api/style/exemplars/${encodeURIComponent(ex.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ ideSafe: ex.ideSafe !== 1 }),
+          });
+          await loadVoiceStyleView();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      const lockBtn = document.createElement("button");
+      lockBtn.type = "button";
+      lockBtn.className = `btn btn-xs ${ex.lockedByUser === 1 ? "btn-top-pin" : "btn-ghost"}`;
+      lockBtn.textContent = ex.lockedByUser === 1 ? "Locked" : "Lock";
+      lockBtn.addEventListener("click", async () => {
+        try {
+          await apiFetch(`/api/style/exemplars/${encodeURIComponent(ex.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ lockedByUser: ex.lockedByUser !== 1 }),
+          });
+          await loadVoiceStyleView();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      const archBtn = document.createElement("button");
+      archBtn.type = "button";
+      archBtn.className = "btn btn-ghost btn-xs";
+      archBtn.textContent = "Archive";
+      archBtn.addEventListener("click", async () => {
+        try {
+          await apiFetch(`/api/style/exemplars/${encodeURIComponent(ex.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ archived: true }),
+          });
+          showToast("Exemplar archived (reversible).");
+          await loadVoiceStyleView();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      actions.appendChild(ideBtn);
+      actions.appendChild(lockBtn);
+      actions.appendChild(archBtn);
+      head.appendChild(left);
+      head.appendChild(actions);
+
+      const body = document.createElement("div");
+      body.setAttribute("dir", detectDominantDirection(ex.cleanedText));
+      body.textContent = ex.cleanedText;
+
+      card.appendChild(head);
+      card.appendChild(body);
+
+      if (ex.genericAiContrast) {
+        const contrast = document.createElement("div");
+        contrast.className = "voice-contrast-line";
+        contrast.setAttribute("dir", detectDominantDirection(ex.genericAiContrast));
+        contrast.textContent = `Avoid generic AI: "${ex.genericAiContrast}"`;
+        card.appendChild(contrast);
+      }
+      list.appendChild(card);
+    }
+  }
+
+  function renderVoiceHistory(history) {
+    const list = el("voice-history-list");
+    clearNode(list);
+    if (!history || history.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "No style profile versions created yet.";
+      list.appendChild(empty);
+      return;
+    }
+    for (const h of history) {
+      const row = document.createElement("div");
+      row.className = `frame-card item-card${h.status === "active" ? " top-rule-card" : ""}`;
+
+      const head = document.createElement("div");
+      head.className = "item-head";
+
+      const left = document.createElement("div");
+      left.className = "inline-row";
+      const ver = document.createElement("span");
+      ver.className = `mini-badge ${h.status === "active" ? "ok" : h.status === "draft" ? "warn" : ""}`;
+      ver.textContent = `v${h.version} · ${h.status.toUpperCase()}`;
+      left.appendChild(ver);
+
+      const meta = document.createElement("span");
+      meta.className = "mono-muted";
+      meta.textContent = `${h.createdBy} · ${h.sourceSampleCount} samples · ${(h.updatedAt || "").slice(0, 16).replace("T", " ")}`;
+      left.appendChild(meta);
+
+      const acts = document.createElement("div");
+      acts.className = "inline-row";
+      if (h.status !== "active") {
+        const actBtn = document.createElement("button");
+        actBtn.type = "button";
+        actBtn.className = "btn btn-primary btn-xs";
+        actBtn.textContent = h.status === "draft" ? "Approve & Activate" : "Rollback to v" + h.version;
+        actBtn.addEventListener("click", async () => {
+          try {
+            await apiFetch(`/api/style/profiles/${encodeURIComponent(h.id)}/activate`, {
+              method: "POST",
+            });
+            showToast(`Activated Style Profile v${h.version}.`);
+            await loadVoiceStyleView();
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+        acts.appendChild(actBtn);
+      }
+      if (h.status === "draft") {
+        const rejBtn = document.createElement("button");
+        rejBtn.type = "button";
+        rejBtn.className = "btn btn-danger btn-xs";
+        rejBtn.textContent = "Reject";
+        rejBtn.addEventListener("click", async () => {
+          try {
+            await apiFetch(`/api/style/profiles/${encodeURIComponent(h.id)}/reject`, {
+              method: "POST",
+            });
+            showToast(`Rejected draft v${h.version}.`);
+            await loadVoiceStyleView();
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+        acts.appendChild(rejBtn);
+      }
+
+      head.appendChild(left);
+      head.appendChild(acts);
+      row.appendChild(head);
+      list.appendChild(row);
+    }
+  }
+
+  async function loadVoiceStyleView() {
+    const data = await apiFetch("/api/style");
+    renderVoiceStyleState(data);
+  }
+
+  function wireVoiceStyleEvents() {
+    const masterBtn = el("btn-voice-master-toggle");
+    if (!masterBtn) return;
+
+    masterBtn.addEventListener("click", async () => {
+      const curOn = Boolean(state.styleState?.config?.enabled);
+      try {
+        await apiFetch("/api/style/config", {
+          method: "PUT",
+          body: JSON.stringify({ enabled: !curOn }),
+        });
+        showToast(!curOn ? "Personal Voice Style enabled." : "Personal Voice Style turned OFF.");
+        await loadVoiceStyleView();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    document.querySelectorAll("#voice-intensity-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        document.querySelectorAll("#voice-intensity-seg .seg-btn").forEach((x) => x.classList.remove("active"));
+        b.classList.add("active");
+      });
+    });
+
+    for (const chId of ["btn-ch-pwa", "btn-ch-live", "btn-ch-ide", "btn-ch-mcp"]) {
+      const btn = el(chId);
+      if (btn) {
+        btn.addEventListener("click", () => {
+          const next = !btn.classList.contains("active");
+          btn.classList.toggle("active", next);
+          btn.setAttribute("aria-pressed", String(next));
+        });
+      }
+    }
+
+    el("btn-voice-save-config").addEventListener("click", async () => {
+      const activeIntBtn = document.querySelector("#voice-intensity-seg .seg-btn.active");
+      const intensity = activeIntBtn?.dataset.intensity === "subtle" ? "subtle" : "natural";
+      const modeVal = el("voice-sync-mode").value;
+      const payload = {
+        intensity,
+        autoSyncDaily: modeVal !== "manual_only",
+        syncMode: modeVal === "review_draft" ? "review_draft" : "auto_unlocked",
+        syncProviderId: el("voice-sync-provider").value.trim(),
+        syncModel: el("voice-sync-model").value.trim(),
+        channels: {
+          pwa: el("btn-ch-pwa").classList.contains("active"),
+          liveVoice: el("btn-ch-live").classList.contains("active"),
+          ideHooks: el("btn-ch-ide").classList.contains("active"),
+          mcp: el("btn-ch-mcp").classList.contains("active"),
+        },
+      };
+      try {
+        await apiFetch("/api/style/config", {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+        showToast("Voice settings saved.");
+        await loadVoiceStyleView();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    el("btn-voice-bootstrap").addEventListener("click", async () => {
+      showToast("Analyzing your recent chats & voice transcripts...");
+      try {
+        const res = await apiFetch("/api/style/bootstrap", {
+          method: "POST",
+          body: JSON.stringify({
+            providerId: state.settings.providerId || undefined,
+            model: state.settings.model || undefined,
+            autoEnable: true,
+          }),
+        });
+        showToast(
+          res.status === "skipped"
+            ? `Skipped: ${res.reason}`
+            : `Voice Profile v${res.profile?.version} learned from ${res.samplesAnalyzed} samples (${res.exemplarsAccepted} exemplars kept)!`
+        );
+        await loadVoiceStyleView();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    el("btn-voice-sync-now").addEventListener("click", async () => {
+      showToast("Running incremental style sync...");
+      try {
+        const res = await apiFetch("/api/style/sync", {
+          method: "POST",
+          body: JSON.stringify({
+            providerId: el("voice-sync-provider").value.trim() || state.settings.providerId || undefined,
+            model: el("voice-sync-model").value.trim() || state.settings.model || undefined,
+          }),
+        });
+        showToast(
+          res.status === "skipped"
+            ? `No update needed (${res.reason})`
+            : `Synced v${res.profile?.version} (${res.status}) · ${res.exemplarsAccepted} exemplars accepted.`
+        );
+        await loadVoiceStyleView();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    el("btn-voice-seed").addEventListener("click", async () => {
+      const raw = el("voice-seed-input").value.trim();
+      const samples = raw
+        .split(/\r?\n\s*\r?\n/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 16);
+      if (samples.length === 0) {
+        showToast("Paste at least 1 authentic message (16+ chars) first.");
+        return;
+      }
+      showToast(`Learning voice from ${samples.length} sample(s)...`);
+      try {
+        const res = await apiFetch("/api/style/seed", {
+          method: "POST",
+          body: JSON.stringify({
+            samples,
+            providerId: state.settings.providerId || undefined,
+            model: state.settings.model || undefined,
+            autoEnable: true,
+          }),
+        });
+        el("voice-seed-input").value = "";
+        showToast(
+          `Voice Profile v${res.profile?.version} ready (${res.exemplarsAccepted} exemplars verified by Dialect Guard).`
+        );
+        await loadVoiceStyleView();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    document.querySelectorAll("#voice-lang-tabs .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        flushCurrentBpLangToDraft();
+        state.styleBpLang = b.dataset.bpLang === "en" ? "en" : "ar_en";
+        renderBpLangFields();
+      });
+    });
+
+    const saveManualProfile = async () => {
+      flushCurrentBpLangToDraft();
+      try {
+        const res = await apiFetch("/api/style/profile", {
+          method: "PUT",
+          body: JSON.stringify({
+            blueprint: state.styleBlueprintDraft,
+            manualOverridesMd: el("voice-manual-overrides").value,
+          }),
+        });
+        showToast(`Saved Style Profile v${res.profile?.version}.`);
+        await loadVoiceStyleView();
+      } catch (err) {
+        showToast(err.message);
+      }
+    };
+    el("btn-voice-save-profile").addEventListener("click", saveManualProfile);
+    el("btn-voice-save-bp").addEventListener("click", saveManualProfile);
+
+    el("btn-voice-preview").addEventListener("click", async () => {
+      const prompt = el("voice-preview-input").value.trim();
+      if (prompt.length < 4) {
+        showToast("Enter a sample question to preview.");
+        return;
+      }
+      showToast("Generating ephemeral A/B comparison (zero DB writes)...");
+      try {
+        const res = await apiFetch("/api/style/preview", {
+          method: "POST",
+          body: JSON.stringify({
+            prompt,
+            providerId: state.settings.providerId || undefined,
+            model: state.settings.model || undefined,
+          }),
+        });
+        el("voice-preview-results").classList.remove("hidden");
+        const baseBox = el("voice-preview-baseline");
+        const styledBox = el("voice-preview-styled");
+        clearNode(baseBox);
+        clearNode(styledBox);
+        renderSafeMarkdown(baseBox, res.baselineReply || "(empty)");
+        renderSafeMarkdown(styledBox, res.styledReply || "(empty)");
       } catch (err) {
         showToast(err.message);
       }

@@ -23,6 +23,7 @@ import type {
   MemoryStore,
   SemanticEngine,
 } from "./ports";
+import { buildVoiceStylePrompt, captureHarnessStyleIntake, scrubStyleSecrets } from "./style";
 
 export interface HarnessTurnInput {
   role: "user" | "assistant";
@@ -53,6 +54,7 @@ export interface HarnessCheckpointResult {
   supersededStateId?: string;
   savedMilestones: Array<{ id: string; space: string; fact: string; isTop: boolean }>;
   profileRefreshed: boolean;
+  styleIntakeCaptured?: number;
   providerUsed?: string;
 }
 
@@ -62,6 +64,8 @@ export interface HarnessContextResult {
   topRulesCount: number;
   hasProjectState: boolean;
   projectFactsCount: number;
+  styleActive?: boolean;
+  styleVersion?: number;
   contextBlock: string;
   topRules: Array<{ id: string; space: string; fact: string }>;
   activeProjectState: { id: string; fact: string; updatedAt: string } | null;
@@ -69,13 +73,9 @@ export interface HarnessContextResult {
 
 const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes minimum between automatic checkpoints per session
 
-/** Scrub common API keys, Bearer tokens, and PEM blocks before persistence or LLM distillation. */
+/** Scrub common API keys, JWTs, AWS/Stripe/Slack tokens, Bearer tokens, and PEM blocks before persistence or LLM distillation. */
 export function scrubSecrets(text: string): string {
-  return text
-    .replace(/-----BEGIN [A-Z0-9 ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]+PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
-    .replace(/\b(AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-(?:proj|ant|live|test)-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z_-]{20,}|tvly-[0-9A-Za-z_-]{15,})\b/g, "[REDACTED_KEY]")
-    .replace(/(Authorization:\s*Bearer\s+)[^\s"'`]+/gi, "$1[REDACTED_TOKEN]")
-    .replace(/((?:API_KEY|BEARER_TOKEN|SECRET|PASSWORD)\s*[=:]\s*["']?)[^\s"',;]{12,}/gi, "$1[REDACTED_SECRET]");
+  return scrubStyleSecrets(text);
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -104,13 +104,13 @@ export async function buildHarnessContext(
   store: MemoryStore,
   semantic: SemanticEngine,
   config: FeatureConfig,
-  opts: { harness?: string; workspace?: string }
+  opts: { harness?: string; workspace?: string; promptHint?: string }
 ): Promise<HarnessContextResult> {
   const harness = normalizeSpaceSlug(opts.harness || "ide");
   const workspace = normalizeWorkspaceSlug(opts.workspace);
   const stateKey = workspace !== "general" ? `project_state:${workspace}` : "";
 
-  const [topRules, profile, activeProjectState, projectMemories] = await Promise.all([
+  const [topRules, profile, activeProjectState, projectMemories, voiceStyle] = await Promise.all([
     store.listTopRules({ includePrivate: false, limit: MAX_TOP_RULES }),
     store.getProfile(),
     stateKey ? store.getActiveFactByStateKey(stateKey) : Promise.resolve(null),
@@ -121,6 +121,7 @@ export async function buildHarnessContext(
           limit: 5,
         })
       : Promise.resolve([]),
+    buildVoiceStylePrompt(store, { channel: "ide", userMessage: opts.promptHint }),
   ]);
 
   const topIds = new Set(topRules.map((t) => t.id));
@@ -135,6 +136,10 @@ export async function buildHarnessContext(
 
   const topBlock = formatTopRulesBlock(topRules);
   if (topBlock) blocks.push(topBlock);
+
+  if (voiceStyle.active && voiceStyle.block) {
+    blocks.push(voiceStyle.block);
+  }
 
   if (activeProjectState) {
     const safeState = activeProjectState.fact.replace(/<\/?active_project_state[^>]*>/gi, "[redacted]");
@@ -165,6 +170,8 @@ export async function buildHarnessContext(
     topRulesCount: topRules.length,
     hasProjectState: Boolean(activeProjectState),
     projectFactsCount: filteredProj.length,
+    styleActive: voiceStyle.active,
+    styleVersion: voiceStyle.version,
     contextBlock: blocks.join("\n\n"),
     topRules: topRules.map((t) => ({ id: t.id, space: t.space, fact: t.fact })),
     activeProjectState: activeProjectState
@@ -349,6 +356,15 @@ export async function processHarnessCheckpoint(
   );
 
   const parsed = parseDistilledJson(completion.text);
+  // Capture up to 2 genuine human IDE utterances into bounded `style_intake` (blocks subagent/MCP/code noise!)
+  let styleIntakeCaptured = 0;
+  try {
+    const intakeRes = await captureHarnessStyleIntake(store, harness, workspace, cleanTurns, nowIso);
+    styleIntakeCaptured = intakeRes.captured;
+  } catch {
+    // Non-fatal: never interrupt harness checkpointing
+  }
+
   await store.saveHarnessCheckpoint({
     sessionKey,
     harness,
@@ -369,6 +385,7 @@ export async function processHarnessCheckpoint(
       projectStateUpdated: false,
       savedMilestones: [],
       profileRefreshed: false,
+      styleIntakeCaptured,
       providerUsed: `${completion.providerId}:${completion.model}`,
     };
   }
@@ -458,6 +475,7 @@ export async function processHarnessCheckpoint(
     supersededStateId,
     savedMilestones,
     profileRefreshed,
+    styleIntakeCaptured,
     providerUsed: `${completion.providerId}:${completion.model}`,
   };
 }

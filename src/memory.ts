@@ -13,6 +13,7 @@ import {
 } from "./bq_vectors";
 import { maybeCompactConversation } from "./compact";
 import type { FeatureConfig } from "./config";
+import { buildVoiceStylePrompt } from "./style";
 import type {
   ChatAttachment,
   ChatCitation,
@@ -1046,7 +1047,7 @@ export async function executeChatTurn(
   }
 
   req.streamHooks?.onStatus?.("memory", "Recalling Top Rules & sovereign memory...");
-  const [topRules, profile, recalledRaw, allConvEpisodes] = await Promise.all([
+  const [topRules, profile, recalledRaw, allConvEpisodes, voiceStyle] = await Promise.all([
     store.listTopRules({ includePrivate: false, limit: MAX_TOP_RULES }),
     store.getProfile(),
     recallMemories(store, semantic, config, {
@@ -1057,6 +1058,7 @@ export async function executeChatTurn(
       limit: 8,
     }),
     store.listConversationEpisodes(conversationId, 80),
+    buildVoiceStylePrompt(store, { channel: "pwa", userMessage: req.message }),
   ]);
   const topIdSet = new Set(topRules.map((t) => t.id));
   const recalled = recalledRaw.filter((r) => !topIdSet.has(r.fact.id));
@@ -1090,6 +1092,9 @@ export async function executeChatTurn(
   const topRulesBlock = formatTopRulesBlock(topRules);
   if (topRulesBlock) {
     contextParts.push(`\n${topRulesBlock}`);
+  }
+  if (voiceStyle.active && voiceStyle.block) {
+    contextParts.push(`\n${voiceStyle.block}`);
   }
   if (profile?.markdown) {
     contextParts.push(`\n<living_profile>\n${profile.markdown}\n</living_profile>`);

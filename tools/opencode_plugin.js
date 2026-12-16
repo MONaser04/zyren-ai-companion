@@ -12,7 +12,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_TTL_MS = 30 * 1000; // 30s TTL so instant style/Top-Rule toggles propagate immediately!
 const CHECKPOINT_COOLDOWN_MS = 15 * 60 * 1000;
 const MIN_IDLE_EVENTS_BEFORE_SYNC = 4;
 
@@ -45,8 +45,21 @@ function readConfigFromOpenCodeOrEnv() {
 function scrubSecrets(text) {
   return String(text || "")
     .replace(/-----BEGIN [A-Z0-9 ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]+PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
-    .replace(/\b(AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-(?:proj|ant|live|test)-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z_-]{20,}|tvly-[0-9A-Za-z_-]{15,})\b/g, "[REDACTED_KEY]")
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_JWT]")
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]")
+    .replace(/\b(?:sk_live|pk_live|rk_live|sk_test)_[0-9A-Za-z]{16,}\b/g, "[REDACTED_STRIPE_KEY]")
+    .replace(/\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g, "[REDACTED_SLACK_TOKEN]")
+    .replace(/\b(AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|gho_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-(?:proj|ant|live|test|or-v1)-[0-9A-Za-z_-]{16,}|gsk_[0-9A-Za-z_-]{20,}|tvly-[0-9A-Za-z_-]{15,})\b/g, "[REDACTED_KEY]")
     .replace(/(Authorization:\s*Bearer\s+)[^\s"'`]+/gi, "$1[REDACTED_TOKEN]");
+}
+
+function isSystemOrSubagentText(text) {
+  const t = String(text || "").trim();
+  if (!t) return true;
+  return (
+    /<(?:SYSTEM_MESSAGE|task-notification|agent-notification|subagent[_a-z-]*|system-reminder|tool_result|function_response|zyren_companion_context|user_voice_style)\b/i.test(t) ||
+    /^\s*\{\s*"(?:jsonrpc|tool_call_id|tool_use_id)"/i.test(t)
+  );
 }
 
 export const ZyrenCompanionSyncPlugin = async ({ client, directory }) => {
@@ -99,6 +112,17 @@ export const ZyrenCompanionSyncPlugin = async ({ client, directory }) => {
     tracker.lastSentAt = Date.now();
 
     try {
+      // Anti-Subagent Firewall: skip OpenCode child/subagent sessions (they have parentID set!)
+      if (client?.session?.get) {
+        try {
+          const meta = await client.session.get({ path: { id: sessionId } });
+          const sessionObj = meta?.data || meta;
+          if (sessionObj?.parentID) return;
+        } catch {
+          // Proceed carefully if metadata lookup unavailable
+        }
+      }
+
       let messages = [];
       if (client?.session?.messages) {
         const res = await client.session.messages({ path: { id: sessionId } });
@@ -106,14 +130,23 @@ export const ZyrenCompanionSyncPlugin = async ({ client, directory }) => {
       }
       const turns = [];
       for (const m of messages.slice(-16)) {
+        // Skip synthetic/subagent messages or tool-only messages
+        if (m?.info?.synthetic === true || m?.info?.parentID) continue;
         const role = m?.info?.role || m?.role;
         if (role !== "user" && role !== "assistant") continue;
         const parts = Array.isArray(m?.parts) ? m.parts : [];
         const text = parts
-          .filter((p) => p && (p.type === "text" || typeof p.text === "string"))
+          .filter(
+            (p) =>
+              p &&
+              p.type === "text" &&
+              p.synthetic !== true &&
+              typeof p.text === "string"
+          )
           .map((p) => p.text)
           .join("\n")
           .trim();
+        if (role === "user" && isSystemOrSubagentText(text)) continue;
         if (text.length >= 6) {
           turns.push({ role, text: scrubSecrets(text).slice(0, 1100) });
         }

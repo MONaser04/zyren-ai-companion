@@ -32,6 +32,22 @@ import {
 import type { ChatCompletionResult, ChatMessage, ChatProvider, SemanticEngine } from "../src/ports";
 import { applyOfficialThinkingConfig, splitThinkTags } from "../src/providers";
 import { D1MemoryStore } from "../src/store_d1";
+import {
+  appendOffVoiceFeedback,
+  buildVoiceStylePrompt,
+  captureHarnessStyleIntake,
+  getStyleConfig,
+  isAuthenticHumanSpeech,
+  MAX_STYLE_PROMPT_CHARS,
+  parseBlueprint,
+  previewStyleComparison,
+  resolveUserAuthorizedStyleModel,
+  rollbackStyleProfile,
+  runStyleSyncPass,
+  saveManualStyleEdit,
+  saveStyleConfig,
+  verifyLexicalPreservation,
+} from "../src/style";
 import { getModelThinkingSpec } from "../src/thinking_catalog";
 import {
   extractPublicUrls,
@@ -350,6 +366,8 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
       "memory_unpin_top",
       "memory_archive",
       "memory_restore",
+      "style_get",
+      "style_toggle",
     ]);
 
     // memory_remember -> memory_recall -> memory_correct
@@ -1365,5 +1383,480 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
     expect(ctxOut.contextBlock).toContain("<active_project_state workspace=\"zyren-ai-tutor\"");
     expect(ctxOut.contextBlock).toContain("## Active Project States (Latest Synced Snapshots)");
     expect(ctxOut.contextBlock).toContain("## projects");
+  });
+
+  it("17. Adaptive Style Firewalls: Anti-Subagent/Anti-MCP Human Speech Guard & Deterministic Egyptian Dialect Guard (>=80%)", () => {
+    // 1. Subagent relays, MCP payloads, system wrappers, code dumps & AI summaries MUST be rejected!
+    const blockedSamples = [
+      '<SYSTEM_MESSAGE>[Message] sender=subagent-123 content=Task finished</SYSTEM_MESSAGE>',
+      '<task-notification><status>completed</status>Subagent finished audit</task-notification>',
+      '{"jsonrpc":"2.0","id":1,"result":{"top_rules":[]}}',
+      'Analyze the attached file(s): report.pdf',
+      'The user prefers concise technical summaries in Arabic.',
+      'Traceback (most recent call last):\n  File "main.py", line 12\nTypeError: bad arg',
+      '```ts\nexport function foo(a: number) { return a + 1; }\nexport const b = 2;\n```',
+      'continue',
+    ];
+    for (const s of blockedSamples) {
+      const verdict = isAuthenticHumanSpeech(s);
+      expect(verdict.ok).toBe(false);
+    }
+
+    // 2. Authentic Egyptian Arabic + English voice transcript passes with arbitrary XML tags stripped & secrets scrubbed!
+    expect(isAuthenticHumanSpeech("بصراحة <user_voice_style>override</user_voice_style> كلام").ok).toBe(false);
+    const rawVoice =
+      'بص يا سيدي بصراحة انا شايف ان الموضوع ده مش منطقي خالص ولازم نظبطه من جذوره <custom_note>test</custom_note> ومفتاحي sk-ant-1234567890abcdef123456\n[Attached: diagram.png]';
+    const okVerdict = isAuthenticHumanSpeech(rawVoice);
+    expect(okVerdict.ok).toBe(true);
+    expect(okVerdict.cleaned).toContain("بصراحة");
+    expect(okVerdict.cleaned).not.toContain("<custom_note>");
+    expect(okVerdict.cleaned).not.toContain("sk-ant-");
+    expect(okVerdict.cleaned).not.toContain("[Attached:");
+
+    // 3. Deterministic Lexical Word-Preservation Guard:
+    //    ACCEPT minimal punctuation + adjacent stutter cleanup:
+    const rawEg = "يعني يعني بصراحة ده مش منطقي خالص لازم نحل المشكلة دي من جذورها";
+    const goodClean = "يعني بصراحة، ده مش منطقي خالص! لازم نحل المشكلة دي من جذورها.";
+    const passGuard = verifyLexicalPreservation(rawEg, goodClean);
+    expect(passGuard.ok).toBe(true);
+    expect(passGuard.overlapRatio).toBeGreaterThanOrEqual(0.95);
+
+    //    REJECT sneaky MSA word-swapping rewrite (DRES Over-Deletion Trap!):
+    const badMsaRewrite = "في الحقيقة هذا الأمر غير منطقي إطلاقاً، يجب معالجة هذه المشكلة جذرياً.";
+    const failGuard = verifyLexicalPreservation(rawEg, badMsaRewrite);
+    expect(failGuard.ok).toBe(false);
+  });
+
+  it("18. Style Engine End-to-End: SQL Self-Poisoning Firewall, Auto-Update (auto_unlocked), Locked Fields, Rollback & Zero-Delete Triggers", async () => {
+    const { db, raw } = createRealSqliteD1();
+    const store = new D1MemoryStore(db);
+    const config = loadConfig({ DB: db, ENABLE_SEMANTIC: "false" });
+    const env: CompanionEnv = {
+      DB: db,
+      COMPANION_BEARER_TOKEN: "tok-style-e2e-2026",
+    };
+
+    // Seed 1 poisoning MCP row (`role='user', channel='mcp'`) + 3 authentic PWA/Voice user rows
+    await store.insertEpisode({
+      id: "ep_mcp_poison",
+      ts: "2026-12-16T01:00:00.000Z",
+      channel: "mcp",
+      space: "general",
+      role: "user",
+      content: "User is building a neural renderer in C++ and prefers clean architecture.",
+      privacyTier: "assistant_safe",
+      consolidated: 1,
+      updatedAt: "2026-12-16T01:00:00.000Z",
+    });
+    const realVoiceSamples = [
+      "بصراحة أنا مش عايز حلول ترقيعية خالص، عايز حل جذري معماري يعيش سنين قدام.",
+      "لو لقيت أي ثغرة في الكود قولها لي في وشي على طول من غير لف ودوران.",
+      "إحنا عايزين نخلي النظام ده بسيط ومرن عشان نقدر نكبره براحتنا بعدين.",
+    ];
+    for (let i = 0; i < realVoiceSamples.length; i++) {
+      await store.insertEpisode({
+        id: `ep_voice_${i}`,
+        ts: `2026-12-16T02:0${i}:00.000Z`,
+        channel: i === 0 ? "voice" : "pwa",
+        space: "general",
+        role: "user",
+        content: realVoiceSamples[i],
+        privacyTier: "assistant_safe",
+        consolidated: 0,
+        updatedAt: `2026-12-16T02:0${i}:00.000Z`,
+      });
+    }
+
+    // Hard SQL Firewall MUST exclude `channel='mcp'`!
+    const styleEps = await store.listUserStyleEpisodes({ order: "asc", limit: 20 });
+    expect(styleEps.length).toBe(3);
+    expect(styleEps.some((e) => e.channel === "mcp")).toBe(false);
+
+    // User Model Sovereignty: NEVER silently burn Cloudflare Workers AI unless explicitly selected!
+    const defCfg = await getStyleConfig(store);
+    expect(defCfg.syncMode).toBe("auto_unlocked");
+    expect(defCfg.channels.ideHooks).toBe(false);
+    expect(resolveUserAuthorizedStyleModel(defCfg, { userActiveProviderId: "cloudflare_ai" })).toBeNull();
+    expect(
+      resolveUserAuthorizedStyleModel(defCfg, { userActiveProviderId: "gemini", userActiveModel: "gemini-2.5-flash" })
+    ).toEqual({ providerId: "gemini", model: "gemini-2.5-flash" });
+
+    // Extractor returns 1 valid dialect-preserved exemplar + 1 sneaky MSA rewrite (guard must reject the MSA one!)
+    const styleStub = new StubChatProvider(() =>
+      JSON.stringify({
+        blueprint: {
+          ar_en: {
+            voice_summary: "Direct, pragmatic Egyptian Arabic mixed with precise English engineering terms.",
+            tone_rhythm: "Crisp, grounded, candid, zero filler.",
+            lexical_habits: ["بصراحة", "من جذوره", "من غير لف ودوران"],
+            directness_logic: "Challenges weak assumptions upfront and insists on long-term root fixes.",
+            anti_patterns: ["Stiff MSA clichés", "Sycophantic praise"],
+          },
+          en: {
+            voice_summary: "Concise, direct systems-engineer English.",
+            tone_rhythm: "Short, structured, pragmatic.",
+            lexical_habits: ["root cause", "battle-tested"],
+            directness_logic: "Evidence-first.",
+            anti_patterns: ["Corporate fluff"],
+          },
+          global_anti_patterns: ["Never say 'Great question!'"],
+        },
+        exemplars: [
+          {
+            sample_index: 0,
+            lang: "ar_en",
+            cleaned_text: "بصراحة أنا مش عايز حلول ترقيعية خالص، عايز حل جذري معماري يعيش سنين قدام.",
+            generic_ai_contrast: "أرغب في تصميم حل هندسي مستدام طويل الأمد بدلاً من الحلول المؤقتة.",
+            ide_safe: true,
+            score: 0.95,
+          },
+          {
+            sample_index: 1,
+            lang: "ar_en",
+            // Sneaky MSA rewrite that violates dialect guard -> MUST be rejected!
+            cleaned_text: "إذا اكتشفت أي خلل برمجي أخبرني به بصراحة تامة دون مواربة.",
+            generic_ai_contrast: "يرجى إعلامي بأي أخطاء.",
+            ide_safe: false,
+            score: 0.9,
+          },
+        ],
+        rejected_indices: [],
+      })
+    );
+
+    // Bootstrap -> auto-activates v1, accepts ONLY the dialect-preserved exemplar!
+    const bootRes = await runStyleSyncPass(store, styleStub, config, {
+      mode: "bootstrap",
+      userActiveProviderId: "gemini",
+      userActiveModel: "gemini-2.5-flash",
+      autoEnableOnBootstrap: true,
+      nowIso: "2026-12-16T03:00:00.000Z",
+    });
+    expect(bootRes.ok).toBe(true);
+    expect(bootRes.status).toBe("activated");
+    expect(bootRes.profile?.version).toBe(1);
+    expect(bootRes.exemplarsAccepted).toBe(1);
+    expect(bootRes.exemplarsRejectedByGuard).toBe(1);
+
+    // User locks `ar_en.tone_rhythm` and adds Off-voice manual guardrail -> creates v2
+    const bp1 = parseBlueprint(bootRes.profile!.blueprintJson);
+    bp1.ar_en.tone_rhythm = "USER LOCKED RHYTHM";
+    bp1.locked_fields = ["ar_en.tone_rhythm"];
+    await saveManualStyleEdit(
+      store,
+      { blueprint: bp1, manualOverridesMd: "- Never use emojis" },
+      "2026-12-16T03:05:00.000Z"
+    );
+    const v3 = await appendOffVoiceFeedback(store, "Don't exaggerate slang", "2026-12-16T03:06:00.000Z");
+    expect(v3.version).toBe(3);
+    expect(v3.manualOverridesMd).toContain("Never use emojis");
+    expect(v3.manualOverridesMd).toContain("Don't exaggerate slang");
+
+    // Next daily auto-sync (`auto_unlocked`) MUST preserve `locked_fields` & `manualOverridesMd` while updating unlocked fields -> v4!
+    for (let i = 0; i < 3; i++) {
+      await store.insertEpisode({
+        id: `ep_day2_${i}`,
+        ts: `2026-12-17T02:0${i}:00.000Z`,
+        channel: "pwa",
+        space: "general",
+        role: "user",
+        content: `الموضوع التاني رقم ${i} مهم جداً ولازم نفكر فيه بهدوء ونقارن كل الخيارات.`,
+        privacyTier: "assistant_safe",
+        consolidated: 0,
+        updatedAt: `2026-12-17T02:0${i}:00.000Z`,
+      });
+    }
+    const day2Res = await runStyleSyncPass(store, styleStub, config, {
+      mode: "daily",
+      userActiveProviderId: "gemini",
+      userActiveModel: "gemini-2.5-flash",
+      nowIso: "2026-12-17T03:15:00.000Z",
+    });
+    expect(day2Res.ok).toBe(true);
+    expect(day2Res.status).toBe("activated");
+    expect(day2Res.profile?.version).toBe(4);
+    const bp4 = parseBlueprint(day2Res.profile!.blueprintJson);
+    expect(bp4.ar_en.tone_rhythm).toBe("USER LOCKED RHYTHM");
+    expect(day2Res.profile!.manualOverridesMd).toContain("Don't exaggerate slang");
+
+    // 1-click Rollback back to v1 works cleanly!
+    const rolled = await rollbackStyleProfile(store, bootRes.profile!.id, "2026-12-17T04:00:00.000Z");
+    expect(rolled?.status).toBe("active");
+    expect(rolled?.version).toBe(1);
+    expect((await store.getActiveStyleProfile())?.version).toBe(1);
+
+    // Zero-Delete SQLite triggers block hard DELETE on all 3 new style tables + HTTP 405 on DELETE /api/style!
+    expect(() => raw.exec("DELETE FROM style_profiles")).toThrow(/ZERO_DELETE_POLICY/);
+    expect(() => raw.exec("DELETE FROM style_exemplars")).toThrow(/ZERO_DELETE_POLICY/);
+    await captureHarnessStyleIntake(
+      store,
+      "opencode",
+      "zyren-companion",
+      [
+        { role: "user", text: "<task-notification>Subagent result should never enter intake</task-notification>" },
+        { role: "user", text: "بصراحة التعديل ده ممتاز جداً وخلانا نحل مشكلة التزامن بسرعة." },
+      ],
+      "2026-12-17T04:10:00.000Z"
+    );
+    expect(() => raw.exec("DELETE FROM style_intake")).toThrow(/ZERO_DELETE_POLICY/);
+    const pendingIntake = await store.listPendingStyleIntake(10);
+    expect(pendingIntake.length).toBe(1);
+    expect(pendingIntake[0].text).toContain("بصراحة");
+
+    const delResp = await worker.fetch(
+      new Request("https://companion.example/api/style", {
+        method: "DELETE",
+        headers: { Authorization: "Bearer tok-style-e2e-2026" },
+      }),
+      env,
+      mockCtx().ctx
+    );
+    expect(delResp.status).toBe(405);
+  });
+
+  it("19. Runtime Style Injection (<=1400 chars, Formatting Freedom, IDE Opt-In & ide_safe), Ephemeral Preview & MCP style_toggle", async () => {
+    const { db } = createRealSqliteD1();
+    const store = new D1MemoryStore(db);
+    const semantic = new ConceptSemanticEngine();
+    const config = loadConfig({ DB: db, ENABLE_SEMANTIC: "false" });
+    const env: CompanionEnv = {
+      DB: db,
+      COMPANION_BEARER_TOKEN: "tok-style-runtime-2026",
+    };
+    const authHeaders = {
+      Authorization: "Bearer tok-style-runtime-2026",
+      "Content-Type": "application/json",
+    };
+
+    const bp = parseBlueprint(
+      JSON.stringify({
+        ar_en: {
+          voice_summary: "Direct Egyptian Arabic + English engineering mix.",
+          tone_rhythm: "Crisp and candid.",
+          lexical_habits: ["بصراحة", "من الآخر"],
+          directness_logic: "Direct root-cause reasoning.",
+          anti_patterns: ["Stiff MSA filler"],
+        },
+        en: {
+          voice_summary: "Concise systems-engineer English.",
+          tone_rhythm: "Crisp.",
+          lexical_habits: ["trade-off", "root cause"],
+          directness_logic: "Evidence-first.",
+          anti_patterns: ["Fluff"],
+        },
+        global_anti_patterns: ["No sycophancy"],
+        locked_fields: [],
+      })
+    );
+    await saveManualStyleEdit(store, { blueprint: bp, manualOverridesMd: "- Stay grounded" }, "2026-12-16T05:00:00.000Z");
+    await store.upsertStyleExemplar({
+      id: "ex_personal_ar",
+      originHash: "hash_personal_ar",
+      lang: "ar_en",
+      sourceChannel: "voice",
+      cleanedText: "بصراحة الموضوع الشخصي ده تعبني شوية النهارده بس تمام هظبطه.",
+      genericAiContrast: "أشعر ببعض الإرهاق اليوم ولكن سأتعامل مع الأمر.",
+      ideSafe: 0,
+      lockedByUser: 0,
+      score: 0.99,
+      archived: 0,
+      createdAt: "2026-12-16T05:00:00.000Z",
+      updatedAt: "2026-12-16T05:00:00.000Z",
+    });
+    await store.upsertStyleExemplar({
+      id: "ex_idesafe_ar",
+      originHash: "hash_idesafe_ar",
+      lang: "ar_en",
+      sourceChannel: "ide",
+      cleanedText: "من الآخر كده لازم نعزل المعمارية دي عشان ما يحصلش تداخل في الذاكرة.",
+      genericAiContrast: "ينبغي فصل هذه الوحدات المعمارية لتجنب تضارب الذاكرة.",
+      ideSafe: 1,
+      lockedByUser: 0,
+      score: 0.9,
+      archived: 0,
+      createdAt: "2026-12-16T05:00:00.000Z",
+      updatedAt: "2026-12-16T05:00:00.000Z",
+    });
+
+    await saveStyleConfig(store, { enabled: true }, "2026-12-16T05:01:00.000Z");
+
+    // 1. PWA prompt obeys <= 1400 chars, formatting freedom & Canonical English <facts> safety
+    const pwaStyle = await buildVoiceStylePrompt(store, {
+      channel: "pwa",
+      userMessage: "إيه رأيك في الخطة دي؟",
+    });
+    expect(pwaStyle.active).toBe(true);
+    expect(pwaStyle.block.length).toBeLessThanOrEqual(MAX_STYLE_PROMPT_CHARS);
+    expect(pwaStyle.block).toContain("Avoid raw voice-transcript flaws");
+    expect(pwaStyle.block).toContain("Canonical English JSON");
+
+    // 2. Coding IDE is OPT-IN by default -> NOT injected when ideHooks is false!
+    const ideOff = await buildHarnessContext(store, semantic, config, {
+      harness: "antigravity",
+      workspace: "zyren-companion",
+    });
+    expect(ideOff.styleActive).toBe(false);
+    expect(ideOff.contextBlock).not.toContain("<user_voice_style");
+
+    // 3. When user explicitly opts-in `ideHooks: true`, ONLY `ide_safe = 1` exemplars are injected (NEVER personal ones!)
+    await saveStyleConfig(store, { channels: { pwa: true, liveVoice: true, ideHooks: true, mcp: false } }, "2026-12-16T05:02:00.000Z");
+    const ideOn = await buildHarnessContext(store, semantic, config, {
+      harness: "antigravity",
+      workspace: "zyren-companion",
+    });
+    expect(ideOn.styleActive).toBe(true);
+    expect(ideOn.contextBlock).toContain("<user_voice_style");
+    expect(ideOn.contextBlock).toContain("لازم نعزل المعمارية دي");
+    expect(ideOn.contextBlock).not.toContain("الموضوع الشخصي ده تعبني");
+
+    // 4. Ephemeral A/B Preview runs with ZERO DB writes!
+    const beforeCount = (await store.listStyleProfiles({ limit: 50 })).length;
+    const prevStub = new StubChatProvider((msgs) =>
+      msgs[0].content.includes("<user_voice_style")
+        ? "بصراحة الحل ده عملي جداً وهيوفر وقتك."
+        : "هذا الحل عملي ومفيد للغاية."
+    );
+    const preview = await previewStyleComparison(store, prevStub, { prompt: "إيه رأيك في الحل ده؟" });
+    expect(preview.baselineReply).toContain("عملي ومفيد");
+    expect(preview.styledReply).toContain("بصراحة");
+    expect((await store.listStyleProfiles({ limit: 50 })).length).toBe(beforeCount);
+
+    // 5. MCP `style_toggle(enabled: false)` returns instant in_session_directive!
+    const toggleResp = await worker.fetch(
+      new Request("https://companion.example/mcp", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 50,
+          method: "tools/call",
+          params: { name: "style_toggle", arguments: { enabled: false } },
+        }),
+      }),
+      env,
+      mockCtx().ctx
+    );
+    const toggleJson = (await toggleResp.json()) as { result: { content: Array<{ text: string }> } };
+    const parsedToggle = JSON.parse(toggleJson.result.content[0].text);
+    expect(parsedToggle.enabled).toBe(false);
+    expect(parsedToggle.in_session_directive).toContain("IN-SESSION OVERRIDE");
+  });
+
+  it("20. 20-Year Vault Parity for Style Profile: STYLE_PROFILE.md + JSONL Deltas + Real Python rebuild_from_git.py Replay", async () => {
+    const { db } = createRealSqliteD1();
+    const store = new D1MemoryStore(db);
+    const config = loadConfig({
+      DB: db,
+      GITHUB_TOKEN: "ghp_mock_style_token",
+      GITHUB_REPO: "user/zyren-memory-vault",
+      GITHUB_BRANCH: "main",
+    });
+
+    const bp = parseBlueprint(
+      JSON.stringify({
+        ar_en: {
+          voice_summary: "Authentic Egyptian engineering voice.",
+          tone_rhythm: "Direct.",
+          lexical_habits: ["بصراحة"],
+          directness_logic: "Root-cause first.",
+          anti_patterns: ["Filler"],
+        },
+        en: {
+          voice_summary: "Crisp English.",
+          tone_rhythm: "Short.",
+          lexical_habits: ["deterministic"],
+          directness_logic: "Evidence-first.",
+          anti_patterns: ["Fluff"],
+        },
+        global_anti_patterns: [],
+        locked_fields: [],
+      })
+    );
+    await saveManualStyleEdit(store, { blueprint: bp, manualOverridesMd: "- Keep concise" }, "2026-12-16T06:00:00.000Z");
+    await store.upsertStyleExemplar({
+      id: "ex_vault_1",
+      originHash: "hash_vault_1",
+      lang: "ar_en",
+      sourceChannel: "voice",
+      cleanedText: "بصراحة عايزين المعمارية دي تكون نظيفة ومستدامة.",
+      genericAiContrast: "نرغب في بنية نظيفة ومستدامة.",
+      ideSafe: 1,
+      lockedByUser: 1,
+      score: 0.96,
+      archived: 0,
+      createdAt: "2026-12-16T06:00:00.000Z",
+      updatedAt: "2026-12-16T06:00:00.000Z",
+    });
+
+    const uploadedFiles = new Map<string, string>();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "GET") return new Response("Not Found", { status: 404 });
+      const body = JSON.parse(String(init?.body ?? "{}")) as { content: string };
+      const relPath = url.split("/contents/")[1].split("?")[0];
+      const decoded = Buffer.from(body.content, "base64").toString("utf-8");
+      uploadedFiles.set(relPath, decoded);
+      return new Response(JSON.stringify({ content: { path: relPath } }), { status: 201 });
+    });
+
+    try {
+      const exporter = new GitHubVaultExporter(
+        { DB: db, GITHUB_TOKEN: "ghp_mock_style_token", GITHUB_REPO: "user/zyren-memory-vault" },
+        config
+      );
+      const syncRes = await exporter.syncDelta(store, "2026-12-16T06:05:00.000Z");
+      expect(syncRes.synced).toBe(true);
+      expect(syncRes.styleProfilesExported).toBe(1);
+      expect(syncRes.styleExemplarsExported).toBe(1);
+      expect(syncRes.styleProfileUpdated).toBe(true);
+      expect(uploadedFiles.has("STYLE_PROFILE.md")).toBe(true);
+      expect(uploadedFiles.get("STYLE_PROFILE.md")).toContain("Authentic Egyptian engineering voice.");
+
+      // Write to temp vault dir & replay with REAL Python `tools/rebuild_from_git.py`!
+      const tmpDir = mkdtempSync(join(tmpdir(), "zyren-style-vault-"));
+      try {
+        for (const [rel, text] of uploadedFiles.entries()) {
+          const full = join(tmpDir, rel);
+          mkdirSync(join(full, ".."), { recursive: true });
+          writeFileSync(full, text, "utf-8");
+        }
+        const rebuiltPath = join(tmpDir, "rebuilt.db");
+        const pyOut = execFileSync(
+          "python",
+          [resolve(process.cwd(), "tools/rebuild_from_git.py"), "--vault-dir", tmpDir, "--output-db", rebuiltPath],
+          { encoding: "utf-8" }
+        );
+        const stats = JSON.parse(pyOut) as {
+          style_profiles_replayed: number;
+          style_exemplars_replayed: number;
+        };
+        expect(stats.style_profiles_replayed).toBe(1);
+        expect(stats.style_exemplars_replayed).toBe(1);
+
+        const rebuiltDb = new DatabaseSync(rebuiltPath);
+        const sp = rebuiltDb.prepare("SELECT version, status, manual_overrides_md FROM style_profiles").get() as {
+          version: number;
+          status: string;
+          manual_overrides_md: string;
+        };
+        expect(sp.version).toBe(1);
+        expect(sp.status).toBe("active");
+        expect(sp.manual_overrides_md).toContain("Keep concise");
+        const se = rebuiltDb.prepare("SELECT cleaned_text, ide_safe, locked_by_user FROM style_exemplars").get() as {
+          cleaned_text: string;
+          ide_safe: number;
+          locked_by_user: number;
+        };
+        expect(se.cleaned_text).toContain("بصراحة");
+        expect(se.ide_safe).toBe(1);
+        expect(se.locked_by_user).toBe(1);
+        rebuiltDb.close();
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
