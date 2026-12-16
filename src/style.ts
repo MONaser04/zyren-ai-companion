@@ -455,22 +455,22 @@ export function compileBasePrompt(
 ): string {
   const traits = blueprint[lang].voice_summary ? blueprint[lang] : blueprint.ar_en.voice_summary ? blueprint.ar_en : blueprint.en;
   const lines: string[] = [];
-  if (traits.voice_summary) lines.push(`Voice: ${traits.voice_summary.slice(0, 140)}`);
-  if (traits.tone_rhythm) lines.push(`Tone: ${traits.tone_rhythm.slice(0, 110)}`);
+  if (traits.voice_summary) lines.push(`Voice: ${traits.voice_summary.slice(0, 115)}`);
+  if (traits.tone_rhythm) lines.push(`Tone: ${traits.tone_rhythm.slice(0, 85)}`);
   if (traits.lexical_habits.length > 0) {
-    lines.push(`Cues: ${traits.lexical_habits.slice(0, 4).join("; ").slice(0, 110)}`);
+    lines.push(`Cues: ${traits.lexical_habits.slice(0, 4).join("; ").slice(0, 95)}`);
   }
-  const anti = Array.from(new Set([...traits.anti_patterns, ...blueprint.global_anti_patterns])).slice(0, 3);
+  const anti = Array.from(new Set([...traits.anti_patterns, ...blueprint.global_anti_patterns])).slice(0, 2);
   if (anti.length > 0) {
-    lines.push(`Avoid: ${anti.join("; ").slice(0, 160)}`);
+    lines.push(`Avoid: ${anti.join("; ").slice(0, 120)}`);
   }
   const safeManual = stripAllXmlTags(scrubStyleSecrets(manualOverridesMd))
     .replace(/\s+/g, " ")
     .trim();
   if (safeManual) {
-    lines.push(`Locked rules: ${safeManual.slice(0, 220)}`);
+    lines.push(`Locked: ${safeManual.slice(0, 140)}`);
   }
-  return lines.join("\n").slice(0, 620);
+  return lines.join("\n").slice(0, 480);
 }
 
 /**
@@ -575,12 +575,12 @@ export async function buildVoiceStylePrompt(
   let current = sections.join("\n");
 
   if (chosenExemplars.length > 0) {
-    const exLines: string[] = ["Voice anchors (authentic cleaned samples):"];
+    const exLines: string[] = ["Voice anchors:"];
     for (const ex of chosenExemplars) {
-      const safeText = stripAllXmlTags(ex.cleanedText).trim().slice(0, 175);
-      const safeContrast = stripAllXmlTags(ex.genericAiContrast).trim().slice(0, 110);
+      const safeText = stripAllXmlTags(ex.cleanedText).trim().slice(0, 140);
+      const safeContrast = stripAllXmlTags(ex.genericAiContrast).trim().slice(0, 85);
       const line = safeContrast
-        ? `- Avoid generic AI: "${safeContrast}" -> My voice: "${safeText}"`
+        ? `- Avoid AI: "${safeContrast}" -> My voice: "${safeText}"`
         : `- "${safeText}"`;
       if (current.length + exLines.join("\n").length + line.length + closingTag.length + 4 <= MAX_STYLE_PROMPT_CHARS) {
         exLines.push(line);
