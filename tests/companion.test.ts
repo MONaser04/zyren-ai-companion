@@ -1614,7 +1614,7 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
     expect(delResp.status).toBe(405);
   });
 
-  it("19. Runtime Style Injection (<=1400 chars, Formatting Freedom, IDE Opt-In & ide_safe), Ephemeral Preview & MCP style_toggle", async () => {
+  it("19. v2.0 Clean-Signal Register Injection (<=950 chars, Zero Filler Priming, Bilingual IDE/MCP Auto-Recall), Ephemeral Preview & MCP style_toggle", async () => {
     const { db } = createRealSqliteD1();
     const store = new D1MemoryStore(db);
     const semantic = new ConceptSemanticEngine();
@@ -1680,20 +1680,22 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
 
     await saveStyleConfig(store, { enabled: true }, "2026-12-16T05:01:00.000Z");
 
-    // 1. PWA prompt obeys <= MAX_STYLE_PROMPT_CHARS, preserves BOTH manual rules AND anti-patterns AND both exemplars!
+    // 1. PWA prompt obeys <= MAX_STYLE_PROMPT_CHARS (<=950!), uses Arabic-native register, preserves locked rules,
+    //    NEVER injects `Natural cues:` filler triggers or spoken user-question exemplars (`exemplarCount === 0`)!
     const pwaStyle = await buildVoiceStylePrompt(store, {
       channel: "pwa",
       userMessage: "إيه رأيك في الخطة دي؟",
     });
     expect(pwaStyle.active).toBe(true);
     expect(pwaStyle.block.length).toBeLessThanOrEqual(MAX_STYLE_PROMPT_CHARS);
-    expect(pwaStyle.block).toContain("Avoid raw voice-transcript flaws");
-    expect(pwaStyle.block).toContain("Canonical English JSON");
-    expect(pwaStyle.block).toContain("Hard rules:");
+    expect(pwaStyle.block).toContain("الأسلوب واللغة:");
+    expect(pwaStyle.block).toContain("العمق والتنسيق");
+    expect(pwaStyle.block).toContain("<facts>");
     expect(pwaStyle.block).toContain("Stay grounded");
-    expect(pwaStyle.block).toContain("Avoid:");
-    expect(pwaStyle.block).toContain("Stiff MSA filler");
-    expect(pwaStyle.exemplarCount).toBe(2);
+    expect(pwaStyle.block).not.toContain("Natural cues:");
+    expect(pwaStyle.block).not.toContain("Avoid robotic AI");
+    expect(pwaStyle.block).not.toContain("يا سيدي");
+    expect(pwaStyle.exemplarCount).toBe(0);
 
     // 1b. Preview channel MUST NOT leak `<facts>` / `<reply>` XML storage directives!
     const previewStyle = await buildVoiceStylePrompt(store, {
@@ -1703,7 +1705,7 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
     expect(previewStyle.active).toBe(true);
     expect(previewStyle.block).not.toContain("Canonical English JSON");
     expect(previewStyle.block).not.toContain("<facts>");
-    expect(previewStyle.exemplarCount).toBe(2);
+    expect(previewStyle.exemplarCount).toBe(0);
 
     // 2. Coding IDE is OPT-IN by default -> NOT injected when ideHooks is false!
     const ideOff = await buildHarnessContext(store, semantic, config, {
@@ -1713,16 +1715,38 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
     expect(ideOff.styleActive).toBe(false);
     expect(ideOff.contextBlock).not.toContain("<user_voice_style");
 
-    // 3. When user explicitly opts-in `ideHooks: true`, ONLY `ide_safe = 1` exemplars are injected (NEVER personal ones!)
-    await saveStyleConfig(store, { channels: { pwa: true, liveVoice: true, ideHooks: true, mcp: false } }, "2026-12-16T05:02:00.000Z");
+    // 3. When user opts-in `ideHooks: true`, IDE gets compact bilingual register (NEVER personal exemplars!)
+    await saveStyleConfig(store, { channels: { pwa: true, liveVoice: true, ideHooks: true, mcp: true } }, "2026-12-16T05:02:00.000Z");
     const ideOn = await buildHarnessContext(store, semantic, config, {
       harness: "antigravity",
       workspace: "zyren-companion",
     });
     expect(ideOn.styleActive).toBe(true);
-    expect(ideOn.contextBlock).toContain("<user_voice_style");
-    expect(ideOn.contextBlock).toContain("لازم نعزل المعمارية دي");
+    expect(ideOn.contextBlock).toContain('<user_voice_style version="v1" lang="bilingual"');
+    expect(ideOn.contextBlock).toContain("الأسلوب العربي:");
+    expect(ideOn.contextBlock).toContain("English register:");
     expect(ideOn.contextBlock).not.toContain("الموضوع الشخصي ده تعبني");
+
+    // 3b. MCP `memory_recall` AUTOMATICALLY includes bilingual `voice_style_block` when MCP channel is enabled!
+    const mcpRecallResp = await worker.fetch(
+      new Request("https://companion.example/mcp", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 49,
+          method: "tools/call",
+          params: { name: "memory_recall", arguments: { query: "user profile identity projects" } },
+        }),
+      }),
+      env,
+      mockCtx().ctx
+    );
+    const mcpRecallJson = (await mcpRecallResp.json()) as { result: { content: Array<{ text: string }> } };
+    const parsedRecall = JSON.parse(mcpRecallJson.result.content[0].text);
+    expect(parsedRecall.style_enabled).toBe(true);
+    expect(parsedRecall.voice_style_block).toContain('lang="bilingual"');
+    expect(parsedRecall.voice_style_block).toContain("الأسلوب العربي:");
 
     // 4. Ephemeral A/B Preview runs with ZERO DB writes!
     const beforeCount = (await store.listStyleProfiles({ limit: 50 })).length;

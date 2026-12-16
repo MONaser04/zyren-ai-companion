@@ -71,8 +71,8 @@ const MCP_TOOLS = [
         include_style: {
           type: "boolean",
           description:
-            "Optional: when true, also returns the compiled <user_voice_style> block (omitted by default to avoid double-injection when IDE SessionStart hooks are active).",
-          default: false,
+            "Automatically includes the compact bilingual <user_voice_style> register block whenever the user has enabled Voice Style + MCP Channel (default: true). Pass false only to suppress style output.",
+          default: true,
         },
       },
       required: ["query"],
@@ -401,7 +401,7 @@ export class McpChannelAdapter implements ChannelAdapter {
         const space = args.space ? normalizeSpaceSlug(String(args.space)) : undefined;
         const limit = Math.max(1, Math.min(20, Number(args.limit ?? 8)));
         const includeArchived = Boolean(args.include_archived);
-        const includeStyle = Boolean(args.include_style);
+        const includeStyle = args.include_style !== false;
 
         const [topRules, projectStates, profile, hits, spaces, archivedHits, styleCfg, voiceStyle] =
           await Promise.all([

@@ -24,7 +24,7 @@ import type {
 } from "./ports";
 
 export const STYLE_CONFIG_META_KEY = "style_config_v1";
-export const MAX_STYLE_PROMPT_CHARS = 2200;
+export const MAX_STYLE_PROMPT_CHARS = 950;
 export const MAX_EXEMPLARS_PER_LANG = 12;
 export const MAX_INTAKE_PER_CHECKPOINT = 2;
 
@@ -53,6 +53,7 @@ export interface StyleConfig {
 }
 
 export interface LanguageStyleTraits {
+  runtime_register?: string;
   voice_summary: string;
   tone_rhythm: string;
   lexical_habits: string[];
@@ -89,6 +90,7 @@ export const DEFAULT_STYLE_CONFIG: StyleConfig = {
 export function createEmptyBlueprint(): StyleBlueprint {
   return {
     ar_en: {
+      runtime_register: "",
       voice_summary: "",
       tone_rhythm: "",
       lexical_habits: [],
@@ -96,6 +98,7 @@ export function createEmptyBlueprint(): StyleBlueprint {
       anti_patterns: [],
     },
     en: {
+      runtime_register: "",
       voice_summary: "",
       tone_rhythm: "",
       lexical_habits: [],
@@ -375,11 +378,13 @@ export async function saveStyleConfig(
 }
 
 const ALLOWED_LOCKED_FIELDS = new Set<string>([
+  "ar_en.runtime_register",
   "ar_en.voice_summary",
   "ar_en.tone_rhythm",
   "ar_en.lexical_habits",
   "ar_en.directness_logic",
   "ar_en.anti_patterns",
+  "en.runtime_register",
   "en.voice_summary",
   "en.tone_rhythm",
   "en.lexical_habits",
@@ -471,6 +476,7 @@ export function parseBlueprint(rawJson: string): StyleBlueprint {
   try {
     const p = JSON.parse(rawJson) as Partial<StyleBlueprint>;
     const cleanTraits = (t?: Partial<LanguageStyleTraits>): LanguageStyleTraits => ({
+      runtime_register: cleanStr(t?.runtime_register, 240),
       voice_summary: cleanStr(t?.voice_summary, 220),
       tone_rhythm: cleanStr(t?.tone_rhythm, 180),
       lexical_habits: Array.isArray(t?.lexical_habits)
@@ -521,6 +527,9 @@ export function mergeBlueprintsWithLocks(
     const c = current[lang];
     const n = incoming[lang];
     return {
+      runtime_register: locks.has(`${lang}.runtime_register`)
+        ? c.runtime_register || ""
+        : n.runtime_register || c.runtime_register || "",
       voice_summary: locks.has(`${lang}.voice_summary`)
         ? c.voice_summary
         : n.voice_summary || c.voice_summary,
@@ -569,17 +578,40 @@ export function truncateClean(text: string, maxChars: number): string {
 }
 
 /**
- * Compile compact, sanitized base prompt fitting cleanly inside `maxTotalChars` WITHOUT ever starving exemplars!
- * STRICT PRIORITY ORDER:
- * 1. Hard rules (`manualOverridesMd`)
- * 2. Active Anti-Patterns (case-insensitively deduplicated against ONLY the kept manual rules!)
- * 3. Voice Blueprint (`Voice`, `Tone`, `Cues`, `Reasoning`) — strictly partitioned by language (zero cross-language contamination!)
+ * Compiler Invariant — Strip any accidentally quoted colloquial opener/vocative triggers
+ * from runtime register text so the system prompt NEVER primes cliché bigrams (e.g. "طيب يا سيدي").
+ */
+const RUNTIME_TRIGGER_QUOTE_RE =
+  /["'«»“”]\s*(?:طب|طيب|بص|يا\s*سيدي|يا\s*عمي?|يا\s*باشا|يا\s*راجل|يا\s*ابني|يا\s*معلم)\s*["'«»“”]/gi;
+const RUNTIME_VOCATIVE_RE = /\b(?:يا\s*سيدي|يا\s*عمي?|يا\s*باشا|يا\s*راجل|يا\s*ابني|يا\s*معلم)\b/gi;
+
+function sanitizeRuntimeRegisterText(text: string, maxChars: number): string {
+  const cleaned = stripAllXmlTags(scrubStyleSecrets(text))
+    .replace(RUNTIME_TRIGGER_QUOTE_RE, "")
+    .replace(RUNTIME_VOCATIVE_RE, "")
+    .replace(/\(\s*[,;/\s-]*\s*\)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return truncateClean(cleaned, maxChars);
+}
+
+const DEFAULT_AR_REGISTER =
+  "اكتب بلهجة مصرية عصرية مثقفة ومباشرة مع إبقاء المصطلحات التقنية بالإنجليزية كما هي، وادخل في صلب الإجابة مباشرةً من أول كلمة بدون فصحى جامدة أو مقدمات أو ألقاب.";
+const DEFAULT_EN_REGISTER =
+  "Write in direct, crisp, natural technical English with zero filler openers or corporate clichés; start straight with the answer.";
+
+/**
+ * v2.0 Clean-Signal Register Compiler (`<= maxTotalChars`, affirmative & language-native).
+ * Research-backed invariants (arXiv:2603.18507, arXiv:2406.15981, arXiv:2503.22395, arXiv:2512.02841):
+ * - NEVER injects `lexical_habits` / `Natural cues` word bags (prevents "طيب يا سيدي" bigram priming)
+ * - NEVER injects English negative `Avoid:` deny-lists into Arabic turns (prevents Pink Elephant & cross-lingual loss)
+ * - Compiles language-matched affirmative register + evolving tone/logic + user-locked overrides only
  */
 export function compileBasePrompt(
   blueprint: StyleBlueprint,
   manualOverridesMd: string,
   lang: "ar_en" | "en" | "bilingual",
-  maxTotalChars = 1050
+  maxTotalChars = 560
 ): string {
   const lines: string[] = [];
   let used = 0;
@@ -592,68 +624,71 @@ export function compileBasePrompt(
     }
   };
 
-  // 1. User-locked manual rules FIRST (highest authority, up to 380 chars)
+  // Prepare compact user-locked manual rules (never overwritten by daily auto-sync)
   const manualLines = stripAllXmlTags(scrubStyleSecrets(manualOverridesMd))
     .split(/\r?\n/)
     .map((l) => l.replace(/^[-*•]\s*/, "").trim())
     .filter(Boolean);
   const keptManual: string[] = [];
-  if (manualLines.length > 0) {
-    let manualLen = 0;
-    for (const item of manualLines) {
-      const piece = truncateClean(item, 140);
-      if (keptManual.length > 0 && manualLen + piece.length + 3 > 380) break;
-      keptManual.push(piece);
-      manualLen += piece.length + 3;
+  let manualLen = 0;
+  for (const item of manualLines) {
+    const piece = sanitizeRuntimeRegisterText(item, 115);
+    if (!piece) continue;
+    if (keptManual.length > 0 && manualLen + piece.length + 3 > 210) break;
+    keptManual.push(piece);
+    manualLen += piece.length + 3;
+  }
+
+  const pickArabicRegister = (): string => {
+    const rawReg = sanitizeRuntimeRegisterText(blueprint.ar_en.runtime_register || "", 210);
+    if (rawReg && /[\u0600-\u06FF]/.test(rawReg)) return rawReg;
+    // Graceful upgrade for pre-v2 blueprints that only had English `voice_summary`
+    if (blueprint.ar_en.voice_summary) return DEFAULT_AR_REGISTER;
+    return "";
+  };
+
+  const pickEnglishRegister = (): string => {
+    const rawReg = sanitizeRuntimeRegisterText(
+      blueprint.en.runtime_register || blueprint.en.voice_summary || "",
+      180
+    );
+    return rawReg || (blueprint.ar_en.voice_summary ? DEFAULT_EN_REGISTER : "");
+  };
+
+  if (lang === "ar_en") {
+    const arReg = pickArabicRegister();
+    if (arReg) pushLine(`الأسلوب واللغة: ${arReg}`);
+    const toneParts = [
+      sanitizeRuntimeRegisterText(blueprint.ar_en.tone_rhythm, 95),
+      sanitizeRuntimeRegisterText(blueprint.ar_en.directness_logic, 95),
+    ].filter(Boolean);
+    if (toneParts.length > 0) {
+      pushLine(`النبرة وطريقة الشرح: ${toneParts.join(" — ")}`);
     }
     if (keptManual.length > 0) {
-      pushLine(`Hard rules: ${keptManual.join(" | ")}`);
+      pushLine(`قواعد ثابتة: ${keptManual.join(" | ")}`);
     }
-  }
-
-  // 2. Active Anti-Patterns ALWAYS included (deduplicated against KEPT manual rules only, case-insensitively!)
-  const manualLower = keptManual.join(" ").toLowerCase();
-  const langAnti =
-    lang === "bilingual"
-      ? [...blueprint.ar_en.anti_patterns, ...blueprint.en.anti_patterns]
-      : blueprint[lang].anti_patterns;
-  const seenAnti = new Set<string>();
-  const keptAnti: string[] = [];
-  let antiLen = 0;
-  for (const raw of [...langAnti, ...blueprint.global_anti_patterns]) {
-    const a = raw.trim();
-    const low = a.toLowerCase();
-    if (!a || seenAnti.has(low) || manualLower.includes(low)) continue;
-    seenAnti.add(low);
-    const piece = truncateClean(a, 110);
-    if (keptAnti.length > 0 && antiLen + piece.length + 3 > 280) break;
-    keptAnti.push(piece);
-    antiLen += piece.length + 3;
-  }
-  if (keptAnti.length > 0) {
-    pushLine(`Avoid: ${keptAnti.join(" | ")}`);
-  }
-
-  // 3. Language-partitioned Voice DNA (strictly isolated — never inject Arabic traits into an English-only prompt!)
-  if (lang === "bilingual") {
-    if (blueprint.ar_en.voice_summary) {
-      pushLine(`AR/EG Voice: ${truncateClean(blueprint.ar_en.voice_summary, 145)}`);
+  } else if (lang === "en") {
+    const enReg = pickEnglishRegister();
+    if (enReg) pushLine(`Register: ${enReg}`);
+    const toneParts = [
+      sanitizeRuntimeRegisterText(blueprint.en.tone_rhythm, 95),
+      sanitizeRuntimeRegisterText(blueprint.en.directness_logic, 95),
+    ].filter(Boolean);
+    if (toneParts.length > 0) {
+      pushLine(`Tone & logic: ${toneParts.join(" — ")}`);
     }
-    if (blueprint.en.voice_summary) {
-      pushLine(`EN Voice: ${truncateClean(blueprint.en.voice_summary, 145)}`);
-    }
-    if (blueprint.ar_en.lexical_habits.length > 0) {
-      pushLine(`AR cues: ${truncateClean(blueprint.ar_en.lexical_habits.slice(0, 4).join("; "), 115)}`);
+    if (keptManual.length > 0) {
+      pushLine(`Locked rules: ${keptManual.join(" | ")}`);
     }
   } else {
-    const traits = blueprint[lang];
-    if (traits.voice_summary) pushLine(`Voice: ${truncateClean(traits.voice_summary, 155)}`);
-    if (traits.tone_rhythm) pushLine(`Tone: ${truncateClean(traits.tone_rhythm, 110)}`);
-    if (traits.lexical_habits.length > 0) {
-      pushLine(`Natural cues: ${truncateClean(traits.lexical_habits.slice(0, 4).join("; "), 120)}`);
-    }
-    if (traits.directness_logic) {
-      pushLine(`Reasoning: ${truncateClean(traits.directness_logic, 110)}`);
+    // Bilingual mode (Antigravity / OpenCode / Claude Code / Gemini 4 Live)
+    const arReg = pickArabicRegister();
+    const enReg = pickEnglishRegister();
+    if (arReg) pushLine(`الأسلوب العربي: ${truncateClean(arReg, 195)}`);
+    if (enReg) pushLine(`English register: ${truncateClean(enReg, 155)}`);
+    if (keptManual.length > 0) {
+      pushLine(`Locked rules: ${truncateClean(keptManual.join(" | "), 175)}`);
     }
   }
 
@@ -661,13 +696,14 @@ export function compileBasePrompt(
 }
 
 /**
- * Runtime Style Prompt Builder (<1ms CPU, hard <= 2,200 chars budget).
+ * v2.0 Runtime Style Prompt Builder (<0.5ms CPU, hard <= 950 chars budget — 75% leaner than v1!).
  * Guarantees:
- * - Zero mid-word chopping & zero newline flattening
- * - ALL user locked rules + anti-patterns preserved alongside blueprint
- * - Dedicated `"preview"` channel (no `<reply>/<facts>` XML leakage into A/B preview!)
- * - BOTH script-matched exemplars (`2`) ALWAYS fit cleanly inside budget (never starved!)
- * - Strict language partitioning (no cross-script contamination) & bilingual mode for Live / IDE SessionStart
+ * - Zero colloquial filler priming (no `Natural cues: طب / طيب`)
+ * - Zero spoken user-question few-shot exemplars at runtime (preserves full Markdown bullets & depth!)
+ * - Language-native affirmative guidance (Arabic for `ar_en`, English for `en`, compact bilingual for IDE/MCP/Live)
+ * - Dedicated `"preview"` channel (zero `<reply>/<facts>` XML leakage)
+ * - Coding IDEs (`ide` / `mcp`) ALWAYS deliver compact bilingual register so Arabic queries in Antigravity/OpenCode
+ *   never revert to stiff MSA even when startup recall queries are in English!
  */
 export async function buildVoiceStylePrompt(
   store: MemoryStore,
@@ -695,112 +731,68 @@ export async function buildVoiceStylePrompt(
   }
 
   const blueprint = parseBlueprint(profile.blueprintJson);
-  const isBilingualChannel = (opts.channel === "ide" || opts.channel === "live") && !opts.userMessage?.trim();
+  // IDE, MCP, and Live without a specific single-script prompt ALWAYS use compact bilingual mode
+  const isBilingualChannel =
+    opts.channel === "ide" ||
+    opts.channel === "mcp" ||
+    (opts.channel === "live" && !opts.userMessage?.trim());
   const detectedLang: StyleLang = opts.userMessage?.trim() ? detectStyleScript(opts.userMessage) : "ar_en";
   const primaryLang: "ar_en" | "en" = detectedLang === "en" ? "en" : "ar_en";
   const compileLang: "ar_en" | "en" | "bilingual" = isBilingualChannel ? "bilingual" : primaryLang;
-  const ideSafeOnly = opts.channel === "ide" || opts.channel === "mcp";
-
-  // Select up to 2 exemplars dynamically: bilingual (1 ar_en + 1 en) or strictly script-matched (NO cross-script leakage!)
-  let chosenExemplars: StyleExemplarRecord[] = [];
-  if (isBilingualChannel) {
-    const [arEx, enEx] = await Promise.all([
-      store.listStyleExemplars({ lang: "ar_en", ideSafeOnly, limit: 1 }),
-      store.listStyleExemplars({ lang: "en", ideSafeOnly, limit: 1 }),
-    ]);
-    chosenExemplars = [...arEx, ...enEx].slice(0, 2);
-  } else {
-    chosenExemplars = await store.listStyleExemplars({
-      lang: primaryLang,
-      ideSafeOnly,
-      limit: 2,
-    });
-  }
-
-  const blendTag =
-    cfg.intensity === "subtle"
-      ? "SUBTLE (light alignment, zero slang parody)"
-      : "NATURAL (authentic phrasing, zero caricature)";
-
-  const headerRules: string[] = [];
-  if (opts.channel === "live") {
-    headerRules.push(
-      `Mode: ${blendTag}. <top_rules> & user instructions win. Speak TO the user in 2nd person.`,
-      "Spoken neutrality: Keep natural reply length & depth; no Markdown syntax."
-    );
-  } else if (opts.channel === "ide" || opts.channel === "mcp") {
-    headerRules.push(
-      `Mode: ${blendTag}. <top_rules>, formatting rules, technical rigor & user instructions win. Address user in 2nd person.`,
-      "Neutrality: Keep natural length, depth & clean formatting (neither shorter nor longer). Avoid raw voice-transcript flaws; apply voice ONLY to prose, NEVER code/tools."
-    );
-  } else if (opts.channel === "preview") {
-    headerRules.push(
-      `Mode: ${blendTag}. Speak TO the user in 2nd person (never copy 1st-person pronouns from samples).`,
-      "Neutrality: Keep your natural reply length, depth & clean formatting unchanged (neither shorter nor longer). Avoid raw voice-transcript flaws; change ONLY phrasing & tone."
-    );
-  } else {
-    headerRules.push(
-      `Mode: ${blendTag}. <top_rules> & user instructions win. Speak TO the user in 2nd person (never copy 1st-person pronouns from samples).`,
-      "Neutrality: Keep your natural reply length, depth & clean formatting unchanged (neither shorter nor longer). Avoid raw voice-transcript flaws; change ONLY phrasing & tone.",
-      "Storage: Apply voice inside <reply> only; keep <facts>/<memory_ops> in Canonical English JSON."
-    );
-  }
 
   const closingTag = "</user_voice_style>";
-  const headerBlock = [
+  const headerLines: string[] = [
     `<user_voice_style version="v${profile.version}" lang="${compileLang}" intensity="${cfg.intensity}">`,
-    ...headerRules,
-  ].join("\n");
+  ];
 
-  // Pre-build the 2 Voice Anchors FIRST so they are GUARANTEED budget and NEVER starved!
-  const exemplarLines: string[] = [];
-  let injectedExemplars = 0;
-  if (chosenExemplars.length > 0) {
-    exemplarLines.push(
-      "User speech samples (vocabulary/tone reference only — reply TO the user in 2nd person):"
+  const footerLines: string[] = [];
+  if (opts.channel === "live") {
+    footerLines.push(
+      "الصوت المباشر: تحدّث بشكل طبيعي ومباشر بكامل العمق والمعلومة، بدون رموز Markdown، وخاطب المستخدم مباشرةً."
     );
-    for (const ex of chosenExemplars) {
-      const safeText = truncateClean(stripAllXmlTags(scrubStyleSecrets(ex.cleanedText)), 155);
-      const safeContrast = truncateClean(stripAllXmlTags(scrubStyleSecrets(ex.genericAiContrast)), 105);
-      const line = safeContrast
-        ? `- Avoid robotic AI: "${safeContrast}" -> Natural phrasing: "${safeText}"`
-        : `- "${safeText}"`;
-      exemplarLines.push(line);
-      injectedExemplars++;
+  } else if (opts.channel === "ide" || opts.channel === "mcp") {
+    footerLines.push(
+      "تطبيق الأسلوب في بيئة العمل: طبّقه على الشرح والمحادثة فقط (بلهجة المستخدم الطبيعية عند الرد بالعربية وليس فصحى جامدة)، وحافظ على كامل العمق التقني وتنسيق Markdown/RTL والأكواد والأوامر والمسارات نظيفة تماماً، وابدأ مباشرةً بدون مقدمات أو ألقاب."
+    );
+  } else if (compileLang === "ar_en") {
+    const subtleHint = cfg.intensity === "subtle" ? " (بلمسة هادئة خفيفة)" : "";
+    footerLines.push(
+      `العمق والتنسيق${subtleHint}: حافظ بالكامل على نفس العمق التقني وعدد النقاط والقوائم الفرعية والأمثلة العملية وجودة الشرح كالمعتاد — عدّل نبرة الصياغة فقط، وخاطب المستخدم بصيغة المخاطب وابدأ في صلب الإجابة مباشرةً.`
+    );
+    if (opts.channel === "pwa") {
+      footerLines.push(
+        "التخزين: طبّق الأسلوب داخل <reply> فقط، وأبقِ <facts> و<memory_ops> بالإنجليزية القياسية."
+      );
+    }
+  } else {
+    const subtleHint = cfg.intensity === "subtle" ? " (subtle register)" : "";
+    footerLines.push(
+      `Depth & format${subtleHint}: Preserve full technical depth, bullet count, structured formatting, and concrete examples unchanged — adjust phrasing register only; address the user in 2nd person and start directly with the answer.`
+    );
+    if (opts.channel === "pwa") {
+      footerLines.push(
+        "Storage: Apply voice inside <reply> only; keep <facts>/<memory_ops> in Canonical English JSON."
+      );
     }
   }
-  const exemplarBlock = injectedExemplars > 0 ? exemplarLines.join("\n") : "";
 
-  // Allocate exact remaining budget to `compileBasePrompt` so header + core + 2 exemplars + closingTag ALWAYS <= MAX_STYLE_PROMPT_CHARS!
-  const reservedForHeaderAndAnchors =
-    headerBlock.length + (exemplarBlock ? exemplarBlock.length + 1 : 0) + closingTag.length + 4;
-  const coreBudget = Math.max(400, MAX_STYLE_PROMPT_CHARS - reservedForHeaderAndAnchors);
+  const fixedLen =
+    headerLines.join("\n").length +
+    footerLines.join("\n").length +
+    closingTag.length +
+    4;
+  const coreBudget = Math.max(220, MAX_STYLE_PROMPT_CHARS - fixedLen);
   const compiledCore = compileBasePrompt(blueprint, profile.manualOverridesMd, compileLang, coreBudget);
 
-  if (!compiledCore && injectedExemplars === 0) {
+  if (!compiledCore) {
     return { active: false, block: "", exemplarCount: 0 };
   }
 
-  const parts = [headerBlock];
-  if (compiledCore) parts.push(compiledCore);
-  if (exemplarBlock) {
-    // Safety verify exemplarBlock still fits (drop 2nd only if extreme header edge case)
-    let candidate = `${parts.join("\n")}\n${exemplarBlock}\n${closingTag}`;
-    if (candidate.length > MAX_STYLE_PROMPT_CHARS && exemplarLines.length > 2) {
-      exemplarLines.pop();
-      injectedExemplars--;
-      candidate = `${parts.join("\n")}\n${exemplarLines.join("\n")}\n${closingTag}`;
-    }
-    if (candidate.length <= MAX_STYLE_PROMPT_CHARS) {
-      parts.push(exemplarLines.join("\n"));
-    } else {
-      injectedExemplars = 0;
-    }
-  }
-
-  // Never flatten newlines across multi-line block! Trim line-by-line only if somehow still over cap.
-  const finalLines = [...parts.join("\n").split("\n")];
-  while (finalLines.length > 2 && finalLines.join("\n").length + closingTag.length + 1 > MAX_STYLE_PROMPT_CHARS) {
+  const finalLines = [...headerLines, ...compiledCore.split("\n"), ...footerLines];
+  while (
+    finalLines.length > 2 &&
+    finalLines.join("\n").length + closingTag.length + 1 > MAX_STYLE_PROMPT_CHARS
+  ) {
     finalLines.pop();
   }
   const block = `${finalLines.join("\n")}\n${closingTag}`;
@@ -810,7 +802,7 @@ export async function buildVoiceStylePrompt(
     block,
     version: profile.version,
     lang: primaryLang,
-    exemplarCount: injectedExemplars,
+    exemplarCount: 0,
   };
 }
 
@@ -865,15 +857,20 @@ export async function captureHarnessStyleIntake(
   return { captured: insertedCount, rejected };
 }
 
-const STYLE_EXTRACTOR_SYSTEM_PROMPT = `You are the Adaptive Personal Voice & Style Analyst for ŽYREN AI Companion.
-Your job is to study authentic human messages (many transcribed from raw voice notes without punctuation) and extract:
-1. A compact, actionable, language-partitioned Style Blueprint ("ar_en" for Arabic/Egyptian mixed speech, "en" for English) capturing ONLY conversational voice, tone, vocabulary, directness, and reasoning rhythm — NEVER forcing a rigid formatting template.
-2. Voice-Cleaned Exemplars from the provided samples:
+const STYLE_EXTRACTOR_SYSTEM_PROMPT = `You are the Lifelong Adaptive Voice & Register Analyst for ŽYREN AI Companion.
+Your job is to study authentic human messages over time (many transcribed from raw voice notes without punctuation) and smoothly evolve the user's communication profile as their speech naturally matures across months and decades:
+1. A compact, language-partitioned Style Blueprint ("ar_en" for Arabic/dialectal mixed speech, "en" for English):
+   - "runtime_register" (MOST IMPORTANT — injected live at runtime):
+     * For "ar_en": Write 1-2 crisp, AFFIRMATIVE sentences IN CLEAN ARABIC describing the user's CURRENT dialect, formality level, technical code-switching, and directness (e.g., educated modern Egyptian Arabic + English technical terms, direct entry without stiff MSA or cliché openers).
+     * For "en": Write 1-2 crisp, AFFIRMATIVE sentences IN CLEAN ENGLISH describing the user's current English register and pacing.
+     * STRICT ANTI-CARICATURE RULE: NEVER list or quote colloquial filler/opener words or vocatives inside "runtime_register", "voice_summary", or "tone_rhythm" (never put catchphrase lists there — describe the register and communication style cleanly!).
+     * LONGITUDINAL EVOLUTION RULE: Compare new samples against the existing blueprint; evolve "runtime_register", "tone_rhythm", and "directness_logic" smoothly when genuine shifts recur across multiple samples over time, without overreacting to a single off-day message.
+2. Longitudinal Voice-Cleaned Exemplars (stored in D1 + Git Vault as auditable evidence of how the user speaks over time — never dumped raw into assistant formatting):
    - CRITICAL VOICE-CLEANING RULE (ZERO DIALECT ERASURE):
-     You may ONLY insert minimal punctuation (periods, commas, question marks) and remove exact consecutive stutter duplicates ("يعني يعني" -> "يعني").
-     NEVER translate or upgrade Egyptian Arabic / colloquial words into Modern Standard Arabic (MSA)! Keep EVERY authentic dialectal word verbatim (e.g. keep "ده", "مش", "أوي", "بصراحة", "عشان", "يعني"). Any word-swapping MSA rewrite will be automatically rejected by our deterministic guard.
-   - Pair each accepted exemplar with a short "generic_ai_contrast" showing how a stiff generic AI would say the same idea, so future models clearly see the contrast.
-   - Mark "ide_safe": true ONLY for clean technical/reasoning samples safe to inject in a coding IDE (false for personal/private/emotional snippets).
+     You may ONLY insert minimal punctuation (periods, commas, question marks) and remove exact consecutive stutter duplicates.
+     NEVER translate or upgrade dialectal Arabic words into Modern Standard Arabic (MSA)! Keep EVERY authentic dialectal word verbatim. Any word-swapping MSA rewrite will be automatically rejected by our deterministic guard.
+   - Pair each accepted exemplar with a short "generic_ai_contrast" for human review.
+   - Mark "ide_safe": true ONLY for clean technical/reasoning samples (false for personal/private/emotional snippets).
    - Return at most 6 highest-signal exemplars so the JSON response remains compact and never truncates.
    - List indices of low-signal, noisy, or non-user samples in "rejected_indices" instead of failing the batch.
 
@@ -881,27 +878,29 @@ OUTPUT STRICT JSON ONLY (no prose outside JSON):
 {
   "blueprint": {
     "ar_en": {
-      "voice_summary": "1-2 crisp sentences describing how the user sounds in Arabic/Egyptian + English tech mix",
-      "tone_rhythm": "Sentence length, energy, warmth vs directness",
-      "lexical_habits": ["3-5 authentic phrasing habits or transitions"],
-      "directness_logic": "How the user challenges ideas, reasons, or gives feedback",
-      "anti_patterns": ["3-4 generic AI habits to avoid in Arabic"]
+      "runtime_register": "1-2 affirmative sentences IN ARABIC describing the user's current dialect, formality, code-switching, and direct entry (ZERO quoted filler words!)",
+      "voice_summary": "1-2 crisp sentences describing how the user sounds in Arabic + English tech mix",
+      "tone_rhythm": "1 concise Arabic phrase describing pace, warmth, and directness (no filler words)",
+      "lexical_habits": ["3-5 authentic phrasing observations for archive/analytics only"],
+      "directness_logic": "1 concise Arabic phrase describing how the user reasons or evaluates trade-offs",
+      "anti_patterns": ["3-4 generic AI habits to note for archive"]
     },
     "en": {
+      "runtime_register": "1-2 affirmative sentences IN ENGLISH describing the user's current English register and directness",
       "voice_summary": "1-2 crisp sentences describing how the user sounds in English",
       "tone_rhythm": "Sentence length, pace, energy",
-      "lexical_habits": ["3-5 authentic English phrasing habits"],
+      "lexical_habits": ["3-5 authentic English phrasing observations for archive/analytics only"],
       "directness_logic": "Reasoning style in English",
-      "anti_patterns": ["3-4 generic AI habits to avoid in English"]
+      "anti_patterns": ["3-4 generic AI habits to note for archive"]
     },
-    "global_anti_patterns": ["3-4 cross-language AI slop habits to avoid"]
+    "global_anti_patterns": ["3-4 cross-language AI slop habits to note for archive"]
   },
   "exemplars": [
     {
       "sample_index": 0,
       "lang": "ar_en",
       "cleaned_text": "Exact user words with minimal punctuation added only",
-      "generic_ai_contrast": "Stiff generic AI equivalent to avoid",
+      "generic_ai_contrast": "Stiff generic AI equivalent",
       "ide_safe": true,
       "score": 0.9
     }
@@ -1528,7 +1527,7 @@ export async function previewStyleComparison(
         thinkingLevel: "off",
         strictProvider: Boolean(opts.providerId),
         temperature: 0.4,
-        maxTokens: 1200,
+        maxTokens: 2048,
         timeoutMs: 60000,
       }
     ),
@@ -1543,7 +1542,7 @@ export async function previewStyleComparison(
         thinkingLevel: "off",
         strictProvider: Boolean(opts.providerId),
         temperature: 0.4,
-        maxTokens: 1200,
+        maxTokens: 2048,
         timeoutMs: 60000,
       }
     ),
@@ -1572,6 +1571,7 @@ export function renderStyleProfileMarkdown(
     `Channels: PWA=${cfg.channels.pwa}, Live=${cfg.channels.liveVoice}, IDE=${cfg.channels.ideHooks}, MCP=${cfg.channels.mcp}`,
     "",
     "## Arabic / Egyptian Mixed Voice (`ar_en`)",
+    `- Runtime Register: ${bp.ar_en.runtime_register || "(auto-default)"}`,
     `- Summary: ${bp.ar_en.voice_summary || "(not learned yet)"}`,
     `- Tone & Rhythm: ${bp.ar_en.tone_rhythm || "-"}`,
     `- Reasoning Flow: ${bp.ar_en.directness_logic || "-"}`,

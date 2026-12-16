@@ -234,7 +234,7 @@ zyren-ai-companion/
 ├── src/
 │   ├── ports.ts                   # 5 explicit Hexagonal Port interfaces (zero vendor lock-in)
 │   ├── memory.ts                  # Pure domain core (ULID, RRF recall, OWASP fencing, streaming filter)
-│   ├── style.ts                   # Adaptive Personal Voice engine (Dialect Guard, Anti-Subagent Firewall, <=2200-char injector)
+│   ├── style.ts                   # Adaptive Personal Voice v2.0 (Clean-Signal Register <=950 chars, Dialect Guard, Anti-Subagent Firewall)
 │   ├── harness.ts                 # Universal Cross-IDE context builder & signal-only checkpoint distiller
 │   ├── compact.ts                 # Auto-compacting rolling summary engine
 │   ├── thinking_catalog.ts        # Protocol-native per-model thinking/reasoning adapter registry
@@ -391,7 +391,7 @@ Running `npm test` executes **21 real-SQLite (`node:sqlite`) end-to-end tests** 
 - **SSRF-Safe URL Reader + OWASP Web Context Fencing + `attachments.js` Security Audit**
 - **Conversation Auto-Compacting + SQLite `rowid` Edit/Retry Rewind + Live API `1011` Guard**
 - **Pinned Top Rules (`Tier 0`) + Zero-Delete SQLite Engine Triggers + Universal Cross-IDE Harness Sync**
-- **Adaptive Personal Style Profile Firewalls & Forensic Hardening** (Anti-Subagent/Anti-MCP Human-Speech Guard, `>= 80%` Egyptian Dialect Guard with orthographic normalization, `PATCH` secret/XML sanitization, atomic `(providerId, model)` routing, draft exemplar isolation, `auto_unlocked` + `locked_fields` + 1-click Rollback, `<= 2,200`-char injection with guaranteed voice anchors, IDE `opt-in` + `ide_safe`, Ephemeral A/B Preview, MCP `style_toggle`, and `STYLE_PROFILE.md` + `style_config_v1` + `rebuild_from_git.py` 20-year replay)
+- **Adaptive Personal Style Profile v2.0 (Clean-Signal Register)** (Anti-Subagent/Anti-MCP Human-Speech Guard, `>= 80%` Egyptian Dialect Guard with orthographic normalization, `PATCH` secret/XML sanitization, atomic `(providerId, model)` routing, draft exemplar isolation, `auto_unlocked` + `locked_fields` + 1-click Rollback, `<= 950`-char language-native affirmative register with zero filler priming & zero structure collapse, automatic bilingual IDE/MCP sync, Ephemeral A/B Preview on active chat model, MCP `style_toggle`, and `STYLE_PROFILE.md` + `style_config_v1` + `rebuild_from_git.py` 20-year replay)
 
 ---
 

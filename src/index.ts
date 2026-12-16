@@ -1496,7 +1496,8 @@ export default {
           if (prompt.length < 4) {
             return jsonResponse({ error: "Provide a test 'prompt' (at least 4 characters)." }, 400);
           }
-          // Atomic (providerId, model) pair resolution — NEVER mix Provider A with Model B or silently burn Workers AI!
+          // Atomic (providerId, model) pair resolution — respects the My Voice Sync Provider/Model selector first
+          // (fast, WYSIWYG on the My Voice screen) and falls back to active chat model when selector is Default.
           const styleCfg = await getStyleConfig(store);
           const chosen = resolveUserAuthorizedStyleModel(styleCfg, {
             providerId: body?.providerId,
