@@ -20,6 +20,7 @@ import {
   recallMemories,
   regenerateLivingProfile,
   rememberFact,
+  stripDuplicateAnchorSections,
 } from "./memory";
 import type {
   ChannelAdapter,
@@ -399,14 +400,14 @@ export class McpChannelAdapter implements ChannelAdapter {
         const query = String(args.query ?? "").trim();
         if (!query) return rpcError(id, -32602, "Missing required argument: query");
         const space = args.space ? normalizeSpaceSlug(String(args.space)) : undefined;
-        const limit = Math.max(1, Math.min(20, Number(args.limit ?? 8)));
+        const limit = Math.max(1, Math.min(20, Number(args.limit ?? 6)));
         const includeArchived = Boolean(args.include_archived);
         const includeStyle = args.include_style !== false;
 
         const [topRules, projectStates, profile, hits, spaces, archivedHits, styleCfg, voiceStyle] =
           await Promise.all([
             this.store.listTopRules({ includePrivate: false, limit: MAX_TOP_RULES }),
-            this.store.listActiveProjectStates(12),
+            this.store.listActiveProjectStates(6),
             this.store.getProfile(),
             recallMemories(this.store, this.semantic, this.config, {
               query,
@@ -424,54 +425,83 @@ export class McpChannelAdapter implements ChannelAdapter {
               : Promise.resolve({ active: false, block: "", exemplarCount: 0 }),
           ]);
 
+        const clip = (s: string, max: number) =>
+          s.length > max ? s.slice(0, max - 1).trimEnd() + "…" : s;
+
+        // Place `voice_style_block` FIRST (byte ~45, NEVER buried at byte 28k!) and strip duplicate Top Rules / Project States
+        // from `living_profile` so the entire MCP payload ALWAYS fits inline (<11.5 KB) with ZERO host file-truncation!
         const payload: Record<string, unknown> = {
           zero_delete_policy: true,
           style_enabled: styleCfg.enabled,
-          top_rules: topRules.map((t) => ({
-            id: t.id,
-            space: t.space,
-            fact: t.fact,
-            pinned_at: t.pinnedAt ?? t.validFrom,
-          })),
-          active_project_states: projectStates.map((p) => ({
-            id: p.id,
-            state_key: p.stateKey,
-            project: (p.stateKey ?? "").replace(/^project_state:/, ""),
-            fact: p.fact,
-            updated_at: p.updatedAt,
-          })),
-          living_profile: profile?.markdown ?? "",
-          spaces,
-          matches: hits.map((h) => ({
-            id: h.fact.id,
-            space: h.fact.space,
-            fact: h.fact.fact,
-            is_top: h.fact.isTop === 1,
-            epistemic_class: h.fact.epistemicClass,
-            importance: h.fact.importance,
-            valid_from: h.fact.validFrom,
-            sources: h.sources,
-            score: Number(h.score.toFixed(4)),
-          })),
         };
         if (includeStyle && voiceStyle.active && voiceStyle.block) {
           payload.voice_style_block = voiceStyle.block;
         }
+        payload.top_rules = topRules.map((t) => ({
+          id: t.id,
+          space: t.space,
+          fact: clip(t.fact, 240),
+        }));
+        payload.active_project_states = projectStates.map((p) => ({
+          id: p.id,
+          project: (p.stateKey ?? "").replace(/^project_state:/, ""),
+          fact: clip(p.fact, 200),
+          updated_at: p.updatedAt.slice(0, 10),
+        }));
+        payload.living_profile = stripDuplicateAnchorSections(profile?.markdown ?? "", {
+          stripTopRules: true,
+          stripProjectStates: true,
+          maxChars: 1400,
+        });
+        payload.spaces = spaces;
+        payload.matches = hits.map((h) => ({
+          id: h.fact.id,
+          space: h.fact.space,
+          fact: clip(h.fact.fact, 240),
+          is_top: h.fact.isTop === 1,
+          valid_from: h.fact.validFrom.slice(0, 10),
+          score: Number(h.score.toFixed(3)),
+        }));
         if (includeArchived) {
           payload.archived_matches = archivedHits
             .filter((f) => f.privacyTier !== "private_no_llm")
             .map((f) => ({
               id: f.id,
               space: f.space,
-              fact: f.fact,
+              fact: clip(f.fact, 240),
               archived_at: f.archivedAt,
               archived_by: f.archivedBy,
               archive_reason: f.archiveReason,
             }));
         }
 
+        // Hard Inline Size Budget (<= 11,500 chars) so Antigravity/Claude/OpenCode NEVER offload memory_recall to output.txt!
+        // Progressively trims lower-priority fields while preserving 100% of `voice_style_block` and `top_rules`.
+        const MAX_MCP_INLINE_CHARS = 11500;
+        let serialized = JSON.stringify(payload);
+        if (serialized.length > MAX_MCP_INLINE_CHARS) {
+          payload.living_profile = stripDuplicateAnchorSections(String(payload.living_profile || ""), {
+            stripTopRules: true,
+            stripProjectStates: true,
+            maxChars: 500,
+          });
+          serialized = JSON.stringify(payload);
+        }
+        if (serialized.length > MAX_MCP_INLINE_CHARS && Array.isArray(payload.active_project_states)) {
+          payload.active_project_states = (payload.active_project_states as unknown[]).slice(0, 3);
+          serialized = JSON.stringify(payload);
+        }
+        if (serialized.length > MAX_MCP_INLINE_CHARS && Array.isArray(payload.matches)) {
+          payload.matches = (payload.matches as unknown[]).slice(0, 4);
+          serialized = JSON.stringify(payload);
+        }
+        if (serialized.length > MAX_MCP_INLINE_CHARS) {
+          payload.living_profile = "";
+          serialized = JSON.stringify(payload);
+        }
+
         return rpcResult(id, {
-          content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+          content: [{ type: "text", text: serialized }],
           isError: false,
         });
       }

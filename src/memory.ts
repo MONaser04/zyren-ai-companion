@@ -372,13 +372,14 @@ export async function regenerateLivingProfile(
     return a.localeCompare(b);
   });
 
-  const MAX_CHARS = 4000;
-  const MAX_PER_SPACE_CHARS = 780;
-  let totalLen = sections.join("\n").length;
+  const MAX_SPACES_BUDGET = 2600;
+  const MAX_PER_SPACE_CHARS = 650;
+  let spacesUsed = 0;
 
   for (const space of spaces) {
     const facts = (grouped.get(space) ?? [])
       .filter((f) => !(typeof f.stateKey === "string" && f.stateKey.startsWith("project_state:")))
+      .filter((f) => f.isTop !== 1) // Already listed in `## Pinned Top Rules` — zero duplication!
       .slice(0, 6);
     if (facts.length === 0) continue;
 
@@ -388,7 +389,7 @@ export async function regenerateLivingProfile(
       const concise = f.fact.length > 220 ? f.fact.slice(0, 217).trimEnd() + "..." : f.fact;
       const line = `- ${concise}`;
       if (candidateLines.length > 0 && spaceChars + line.length + 1 > MAX_PER_SPACE_CHARS) break;
-      if (totalLen + space.length + 6 + spaceChars + line.length + 2 > MAX_CHARS) break;
+      if (spacesUsed + space.length + 6 + spaceChars + line.length + 2 > MAX_SPACES_BUDGET) break;
       candidateLines.push(line);
       spaceChars += line.length + 1;
     }
@@ -397,7 +398,7 @@ export async function regenerateLivingProfile(
     if (candidateLines.length === 0) continue;
     const header = `## ${space}`;
     sections.push(header, ...candidateLines, "");
-    totalLen += header.length + spaceChars + 2;
+    spacesUsed += header.length + spaceChars + 2;
   }
 
   if (eligible.length === 0) {
@@ -406,6 +407,44 @@ export async function regenerateLivingProfile(
 
   const markdown = sections.join("\n").trim();
   return store.saveProfile(markdown, eligible.length, nowIso);
+}
+
+/**
+ * Strip duplicated `## Pinned Top Rules` & `## Active Project States` sections from `living_profile`
+ * when those exact structures are already delivered separately (prevents 7KB+ context duplication & MCP truncation!).
+ */
+export function stripDuplicateAnchorSections(
+  markdown: string,
+  opts?: { stripTopRules?: boolean; stripProjectStates?: boolean; maxChars?: number }
+): string {
+  const stripTop = opts?.stripTopRules !== false;
+  const stripProj = opts?.stripProjectStates !== false;
+  const maxChars = opts?.maxChars ?? 1800;
+  const lines = String(markdown || "").split(/\r?\n/);
+  const out: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (/^##\s+/.test(line)) {
+      if (stripTop && /^##\s+Pinned Top Rules\b/i.test(line)) {
+        skipping = true;
+        continue;
+      }
+      if (stripProj && /^##\s+Active Project States\b/i.test(line)) {
+        skipping = true;
+        continue;
+      }
+      skipping = false;
+    }
+    if (!skipping) out.push(line);
+  }
+  const compact: string[] = [];
+  let len = 0;
+  for (const l of out) {
+    if (compact.length > 0 && len + l.length + 1 > maxChars) break;
+    compact.push(l);
+    len += l.length + 1;
+  }
+  return compact.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /** Index a newly stored fact into the active 1-bit binary vector shard (respecting <=2,000 facts/shard). */
@@ -1093,11 +1132,15 @@ export async function executeChatTurn(
   if (topRulesBlock) {
     contextParts.push(`\n${topRulesBlock}`);
   }
-  if (voiceStyle.active && voiceStyle.block) {
-    contextParts.push(`\n${voiceStyle.block}`);
-  }
   if (profile?.markdown) {
-    contextParts.push(`\n<living_profile>\n${profile.markdown}\n</living_profile>`);
+    const dedupedProfile = stripDuplicateAnchorSections(profile.markdown, {
+      stripTopRules: Boolean(topRulesBlock),
+      stripProjectStates: false,
+      maxChars: 2400,
+    });
+    if (dedupedProfile) {
+      contextParts.push(`\n<living_profile>\n${dedupedProfile}\n</living_profile>`);
+    }
   }
   if (activeSummary) {
     contextParts.push(
@@ -1110,6 +1153,10 @@ export async function executeChatTurn(
   }
   if (req.webContextBlock) {
     contextParts.push(`\n${req.webContextBlock}`);
+  }
+  // Place <user_voice_style> at the RECENCY EDGE (tail of system prompt) to avoid Lost-in-the-Middle decay!
+  if (voiceStyle.active && voiceStyle.block) {
+    contextParts.push(`\n${voiceStyle.block}`);
   }
 
   const messages: ChatMessage[] = [{ role: "system", content: contextParts.join("\n") }];

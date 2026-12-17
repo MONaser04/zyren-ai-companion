@@ -36,9 +36,12 @@ import {
   appendOffVoiceFeedback,
   buildVoiceStylePrompt,
   captureHarnessStyleIntake,
+  compileBasePrompt,
   getStyleConfig,
   isAuthenticHumanSpeech,
+  isValidImperativeRegister,
   MAX_STYLE_PROMPT_CHARS,
+  mergeBlueprintsWithLocks,
   parseBlueprint,
   previewStyleComparison,
   resolveUserAuthorizedStyleModel,
@@ -2074,5 +2077,132 @@ describe("ŽYREN AI Companion v1.0 — Core Architecture & Security Suite", () =
     await rollbackStyleProfile(store, manualDraft.profile!.id, "2026-12-16T07:22:00.000Z");
     const activeAfterApprove = await store.listStyleExemplars({ includeArchived: false, limit: 20 });
     expect(activeAfterApprove.some((e) => e.cleanedText.includes("كويسة أوي"))).toBe(true);
+  });
+
+  it("22. Permanent Anti-Regression Guards: Imperative Register Guard (Blocks 3rd-Person MSA Cron Drift), Compact Inline MCP Recall (<=11.5KB, Style First), & SessionStart Tail Recency", async () => {
+    // 1. Imperative Guard MUST reject 3rd-person descriptive MSA ("يعبر المستخدم...") & preserve valid 2nd-person commands!
+    const validAr =
+      "اكتب بلهجة مصرية عصرية مثقفة ومباشرة مع إبقاء المصطلحات التقنية بالإنجليزية كما هي، وادخل في صلب الإجابة فوراً.";
+    const brokenV7Msa =
+      "يعبر المستخدم بلهجة مصرية عملية ومباشرة تماماً، جامعاً بين النقاش التقني وسلاسة السرد اليومي دون أي تكلف أو لغة فصحى مصطنعة.";
+    expect(isValidImperativeRegister(validAr, "ar_en")).toBe(true);
+    expect(isValidImperativeRegister(brokenV7Msa, "ar_en")).toBe(false);
+    expect(isValidImperativeRegister("Write in crisp, candid technical English; start straight with the answer.", "en")).toBe(true);
+    expect(isValidImperativeRegister("The user writes in crisp technical English.", "en")).toBe(false);
+
+    const curBp = parseBlueprint(
+      JSON.stringify({
+        ar_en: { runtime_register: validAr, voice_summary: "Egyptian tech", tone_rhythm: "Direct", lexical_habits: [], directness_logic: "Root cause", anti_patterns: [] },
+        en: { runtime_register: "Write in crisp direct technical English.", voice_summary: "Direct EN", tone_rhythm: "Crisp", lexical_habits: [], directness_logic: "Evidence", anti_patterns: [] },
+        global_anti_patterns: [],
+        locked_fields: [],
+      })
+    );
+    const badIncoming = parseBlueprint(
+      JSON.stringify({
+        ar_en: { runtime_register: brokenV7Msa, voice_summary: "Egyptian tech", tone_rhythm: "Direct", lexical_habits: [], directness_logic: "Root cause", anti_patterns: [] },
+        en: { runtime_register: "The user speaks direct English.", voice_summary: "Direct EN", tone_rhythm: "Crisp", lexical_habits: [], directness_logic: "Evidence", anti_patterns: [] },
+        global_anti_patterns: [],
+        locked_fields: [],
+      })
+    );
+    const merged = mergeBlueprintsWithLocks(curBp, badIncoming);
+    expect(merged.ar_en.runtime_register).toBe(validAr);
+    expect(merged.en.runtime_register).toBe("Write in crisp direct technical English.");
+
+    // Compiler MUST deterministically refuse legacy 3rd-person stored text and emit an imperative Arabic register!
+    const compiledFromCorrupted = compileBasePrompt(badIncoming, "", "ar_en", 560);
+    expect(compiledFromCorrupted).not.toContain("يعبر المستخدم");
+    expect(compiledFromCorrupted).toContain("اكتب بلهجة مصرية");
+
+    // 2. Seed heavy realistic memory (25 Top Rules + 10 Project States + 8 Core Facts + Active Style)
+    const { db } = createRealSqliteD1();
+    const store = new D1MemoryStore(db);
+    const semantic = new ConceptSemanticEngine();
+    const config = loadConfig({ DB: db, ENABLE_SEMANTIC: "false" });
+    const env: CompanionEnv = { DB: db, COMPANION_BEARER_TOKEN: "tok-compact-mcp-2026" };
+    const authHeaders = {
+      Authorization: "Bearer tok-compact-mcp-2026",
+      "Content-Type": "application/json",
+    };
+
+    for (let i = 1; i <= 25; i++) {
+      await rememberFact(store, semantic, config, {
+        fact: `Standing rule #${i}: Always verify every architectural invariant, edge case, and performance metric rigorously before declaring completion on project ${i}.`,
+        space: "projects",
+        isTop: true,
+        importance: 5,
+        nowIso: `2026-12-17T01:${String(i).padStart(2, "0")}:00.000Z`,
+      });
+    }
+    for (let i = 1; i <= 10; i++) {
+      await rememberFact(store, semantic, config, {
+        fact: `Project state snapshot ${i}: Active milestone completed with full automated tests, zero warnings, and pending cloud rollout verification for subsystem ${i}.`,
+        space: "projects",
+        stateKey: `project_state:proj-${i}`,
+        importance: 4,
+        nowIso: `2026-12-17T02:${String(i).padStart(2, "0")}:00.000Z`,
+      });
+    }
+    await rememberFact(store, semantic, config, {
+      fact: "User is Mohamed, an AI systems engineer focused on neural rendering and sovereign lifelong AI companions.",
+      space: "identity",
+      importance: 5,
+      nowIso: "2026-12-17T02:30:00.000Z",
+    });
+    const profileAnchor = await regenerateLivingProfile(store, "2026-12-17T02:31:00.000Z");
+    // Core `## identity` MUST NEVER be starved even when 25 Top Rules + 8 Project States exist!
+    expect(profileAnchor.markdown).toContain("## identity");
+    expect(profileAnchor.markdown).toContain("Mohamed");
+
+    await saveManualStyleEdit(store, { blueprint: curBp, manualOverridesMd: "- ابدأ في صلب الإجابة فوراً" }, "2026-12-17T02:32:00.000Z");
+    await saveStyleConfig(
+      store,
+      { enabled: true, channels: { pwa: true, liveVoice: true, ideHooks: true, mcp: true } },
+      "2026-12-17T02:33:00.000Z"
+    );
+
+    // 3. MCP memory_recall MUST fit inline (<=11,500 chars), put `voice_style_block` FIRST, preserve all 25 top_rules, and NEVER duplicate `## Pinned Top Rules`!
+    const mcpResp = await worker.fetch(
+      new Request("https://companion.example/mcp", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 99,
+          method: "tools/call",
+          params: { name: "memory_recall", arguments: { query: "Mohamed neural rendering" } },
+        }),
+      }),
+      env,
+      mockCtx().ctx
+    );
+    const mcpJson = (await mcpResp.json()) as { result: { content: Array<{ text: string }> } };
+    const rawText = mcpJson.result.content[0].text;
+    expect(rawText.length).toBeLessThanOrEqual(11500);
+    expect(rawText.indexOf('"voice_style_block"')).toBeGreaterThan(0);
+    expect(rawText.indexOf('"voice_style_block"')).toBeLessThan(rawText.indexOf('"top_rules"'));
+    const parsedMcp = JSON.parse(rawText) as {
+      top_rules: unknown[];
+      living_profile: string;
+      voice_style_block: string;
+    };
+    expect(parsedMcp.top_rules.length).toBe(25);
+    expect(parsedMcp.living_profile).not.toContain("## Pinned Top Rules");
+    expect(parsedMcp.voice_style_block).toContain("اكتب بلهجة مصرية");
+
+    // 4. SessionStart (`buildHarnessContext`) MUST place `<user_voice_style` at RECENCY TAIL after `<living_profile>` and strip duplicate Top Rules!
+    const ctxRes = await buildHarnessContext(store, semantic, config, {
+      harness: "antigravity",
+      workspace: "general",
+    });
+    expect(ctxRes.styleActive).toBe(true);
+    const lpIdx = ctxRes.contextBlock.indexOf("<living_profile>");
+    const vsIdx = ctxRes.contextBlock.indexOf("<user_voice_style");
+    expect(lpIdx).toBeGreaterThan(0);
+    expect(vsIdx).toBeGreaterThan(lpIdx);
+    const lpBody = ctxRes.contextBlock.slice(lpIdx, ctxRes.contextBlock.indexOf("</living_profile>"));
+    expect(lpBody).not.toContain("## Pinned Top Rules");
+    expect(lpBody).toContain("Mohamed");
   });
 });

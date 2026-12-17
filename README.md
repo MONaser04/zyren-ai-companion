@@ -10,7 +10,7 @@
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare_Workers-Edge_$0-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/workers/)
 [![Cloudflare D1](https://img.shields.io/badge/SQLite_FTS5_+_1--Bit_BQ-D1_500MB-0051C3?style=for-the-badge&logo=sqlite&logoColor=white)](https://developers.cloudflare.com/d1/)
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP-6366F1?style=for-the-badge)](https://modelcontextprotocol.io/)
-[![Tests](https://img.shields.io/badge/Vitest-21%2F21_Passing-10B981?style=for-the-badge&logo=vitest&logoColor=white)](tests/companion.test.ts)
+[![Tests](https://img.shields.io/badge/Vitest-22%2F22_Passing-10B981?style=for-the-badge&logo=vitest&logoColor=white)](tests/companion.test.ts)
 [![Security](https://img.shields.io/badge/Security-OWASP_ASI06:2026-8B5CF6?style=for-the-badge)](https://genai.owasp.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0F172A?style=for-the-badge)](LICENSE)
 
@@ -267,7 +267,7 @@ zyren-ai-companion/
 │   ├── rebuild_from_git.py        # 20-year standalone Python SQLite + FTS5 + Style Vault rebuilder
 │   └── local_mirror.ps1           # Layer-3 Windows Scheduled Task physical mirror (0 MB RAM)
 ├── tests/
-│   ├── companion.test.ts          # 21 real-SQLite end-to-end architecture, style, thinking & security tests
+│   ├── companion.test.ts          # 22 real-SQLite end-to-end architecture, style, thinking & security tests
 │   └── helpers/sqlite_d1_mock.ts  # Real `node:sqlite` D1 harness executing production SQL migrations
 ├── docs/
 │   └── adaptive-style-profile/    # Double-blind adversarial research dossier, blind critiques & 30 verified refs
@@ -375,7 +375,7 @@ python tools/rebuild_from_git.py --vault-dir ./zyren-memory-vault --output-db ./
 
 ## Verification & Automated Test Suite
 
-Running `npm test` executes **21 real-SQLite (`node:sqlite`) end-to-end tests** against all 7 production SQL migrations:
+Running `npm test` executes **22 real-SQLite (`node:sqlite`) end-to-end tests** against all 7 production SQL migrations:
 
 - **SQLite FTS5 + 3 Scoped Triggers + JSON1 Validation** (`integrity-check` + invalid JSON rejection)
 - **1-Bit Binary Quantization Accuracy & Sub-Millisecond Scan** (`2,000` vectors × `1024-d` = `256 KB`)

@@ -17,6 +17,7 @@ import {
   recallMemories,
   regenerateLivingProfile,
   rememberFact,
+  stripDuplicateAnchorSections,
 } from "./memory";
 import type {
   ChatProvider,
@@ -137,10 +138,6 @@ export async function buildHarnessContext(
   const topBlock = formatTopRulesBlock(topRules);
   if (topBlock) blocks.push(topBlock);
 
-  if (voiceStyle.active && voiceStyle.block) {
-    blocks.push(voiceStyle.block);
-  }
-
   if (activeProjectState) {
     const safeState = activeProjectState.fact.replace(/<\/?active_project_state[^>]*>/gi, "[redacted]");
     blocks.push(
@@ -159,7 +156,20 @@ export async function buildHarnessContext(
   }
 
   if (profile?.markdown) {
-    blocks.push(`<living_profile>\n${profile.markdown}\n</living_profile>`);
+    // Strip duplicated Top Rules (already emitted above) while keeping concise cross-project awareness + core identity!
+    const compactProfile = stripDuplicateAnchorSections(profile.markdown, {
+      stripTopRules: Boolean(topBlock),
+      stripProjectStates: false,
+      maxChars: 1800,
+    });
+    if (compactProfile) {
+      blocks.push(`<living_profile>\n${compactProfile}\n</living_profile>`);
+    }
+  }
+
+  // Place <user_voice_style> at the RECENCY TAIL right before closing tag (avoids Lost-in-the-Middle burial!)
+  if (voiceStyle.active && voiceStyle.block) {
+    blocks.push(voiceStyle.block);
   }
 
   blocks.push("</zyren_companion_context>");

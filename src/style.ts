@@ -517,7 +517,34 @@ export function parseBlueprint(rawJson: string): StyleBlueprint {
   }
 }
 
-/** Merge new auto-extracted blueprint into existing blueprint while strictly respecting `locked_fields`. */
+/**
+ * Deterministic Imperative Register Guard (Anti-3rd-Person MSA Drift):
+ * Guarantees `runtime_register` is ALWAYS a direct 2nd-person command to the AI assistant
+ * (e.g. "اكتب بلهجة..." / "Write in..."), NEVER passive 3rd-person description about the user
+ * (e.g. "يعبر المستخدم..." / "The user writes..."). Blocks auto-sync Cron corruption forever!
+ */
+const AR_THIRD_PERSON_RE =
+  /^(?:يعبر|يعبّر|يتحدث|يتحدّث|يميل|يفضل|يفضّل|يكتب|يستخدم|يتكلم|يتكلّم|أسلوب|لغة|طريقة)\s+(?:المستخدم|الشخص|العميل|المتحدث)/;
+// Note: JS `\b` only works on ASCII `[A-Za-z0-9_]` — use Unicode whitespace/punctuation lookahead for Arabic!
+const AR_IMPERATIVE_START_RE =
+  /^(?:اكتب|أجب|اجب|تحدث|تحدّث|تكلم|تكلّم|رد|ردّ|استخدم|خاطب|ادخل|حافظ|اعتمد|صغ|صُغ|التزم|اشرح|وضّح|وضح)(?=\s|$|[,.:؛،!])/;
+const EN_THIRD_PERSON_RE = /^(?:the user|user\b|this user|he |she |they )/i;
+const EN_IMPERATIVE_START_RE =
+  /^(?:write|reply|respond|speak|use|keep|adopt|start|deliver|communicate|explain|answer|address)\b/i;
+
+export function isValidImperativeRegister(text: string, lang: "ar_en" | "en"): boolean {
+  const s = stripAllXmlTags(scrubStyleSecrets(text)).replace(/\s+/g, " ").trim();
+  if (s.length < 24) return false;
+  if (lang === "ar_en") {
+    if (!/[\u0600-\u06FF]/.test(s)) return false;
+    if (AR_THIRD_PERSON_RE.test(s)) return false;
+    return AR_IMPERATIVE_START_RE.test(s);
+  }
+  if (EN_THIRD_PERSON_RE.test(s)) return false;
+  return EN_IMPERATIVE_START_RE.test(s);
+}
+
+/** Merge new auto-extracted blueprint into existing blueprint while strictly respecting `locked_fields` AND the Imperative Guard. */
 export function mergeBlueprintsWithLocks(
   current: StyleBlueprint,
   incoming: StyleBlueprint
@@ -526,10 +553,13 @@ export function mergeBlueprintsWithLocks(
   const pickLang = (lang: "ar_en" | "en"): LanguageStyleTraits => {
     const c = current[lang];
     const n = incoming[lang];
+    const nextReg = locks.has(`${lang}.runtime_register`)
+      ? c.runtime_register || ""
+      : n.runtime_register && isValidImperativeRegister(n.runtime_register, lang)
+        ? n.runtime_register
+        : c.runtime_register || "";
     return {
-      runtime_register: locks.has(`${lang}.runtime_register`)
-        ? c.runtime_register || ""
-        : n.runtime_register || c.runtime_register || "",
+      runtime_register: nextReg,
       voice_summary: locks.has(`${lang}.voice_summary`)
         ? c.voice_summary
         : n.voice_summary || c.voice_summary,
@@ -583,7 +613,9 @@ export function truncateClean(text: string, maxChars: number): string {
  */
 const RUNTIME_TRIGGER_QUOTE_RE =
   /["'«»“”]\s*(?:طب|طيب|بص|يا\s*سيدي|يا\s*عمي?|يا\s*باشا|يا\s*راجل|يا\s*ابني|يا\s*معلم)\s*["'«»“”]/gi;
-const RUNTIME_VOCATIVE_RE = /\b(?:يا\s*سيدي|يا\s*عمي?|يا\s*باشا|يا\s*راجل|يا\s*ابني|يا\s*معلم)\b/gi;
+// Note: JS `\b` is ASCII-only — use Unicode lookbehind/lookahead for Arabic vocative phrases!
+const RUNTIME_VOCATIVE_RE =
+  /(?:^|[\s,.:؛،"'«»“”()\-])(?:يا\s*سيدي|يا\s*عمي?|يا\s*باشا|يا\s*راجل|يا\s*ابني|يا\s*معلم)(?=$|[\s,.:؛،"'«»“”()\-!])/gi;
 
 function sanitizeRuntimeRegisterText(text: string, maxChars: number): string {
   const cleaned = stripAllXmlTags(scrubStyleSecrets(text))
@@ -641,18 +673,17 @@ export function compileBasePrompt(
 
   const pickArabicRegister = (): string => {
     const rawReg = sanitizeRuntimeRegisterText(blueprint.ar_en.runtime_register || "", 210);
-    if (rawReg && /[\u0600-\u06FF]/.test(rawReg)) return rawReg;
-    // Graceful upgrade for pre-v2 blueprints that only had English `voice_summary`
-    if (blueprint.ar_en.voice_summary) return DEFAULT_AR_REGISTER;
+    if (rawReg && isValidImperativeRegister(rawReg, "ar_en")) return rawReg;
+    // Deterministically reject legacy/3rd-person descriptive text (e.g. "يعبر المستخدم...") -> enforce clean imperative!
+    if (blueprint.ar_en.voice_summary || blueprint.ar_en.runtime_register) return DEFAULT_AR_REGISTER;
     return "";
   };
 
   const pickEnglishRegister = (): string => {
-    const rawReg = sanitizeRuntimeRegisterText(
-      blueprint.en.runtime_register || blueprint.en.voice_summary || "",
-      180
-    );
-    return rawReg || (blueprint.ar_en.voice_summary ? DEFAULT_EN_REGISTER : "");
+    const rawReg = sanitizeRuntimeRegisterText(blueprint.en.runtime_register || "", 180);
+    if (rawReg && isValidImperativeRegister(rawReg, "en")) return rawReg;
+    if (blueprint.en.voice_summary || blueprint.ar_en.voice_summary) return DEFAULT_EN_REGISTER;
+    return "";
   };
 
   if (lang === "ar_en") {
@@ -752,7 +783,7 @@ export async function buildVoiceStylePrompt(
     );
   } else if (opts.channel === "ide" || opts.channel === "mcp") {
     footerLines.push(
-      "تطبيق الأسلوب في بيئة العمل: طبّقه على الشرح والمحادثة فقط (بلهجة المستخدم الطبيعية عند الرد بالعربية وليس فصحى جامدة)، وحافظ على كامل العمق التقني وتنسيق Markdown/RTL والأكواد والأوامر والمسارات نظيفة تماماً، وابدأ مباشرةً بدون مقدمات أو ألقاب."
+      "تطبيق الأسلوب في بيئة العمل: التزم بهذا الأسلوب في كل الردود والتقارير والخلاصات (بلهجة المستخدم الطبيعية عند الرد بالعربية وليس فصحى جامدة، حتى بعد قراءة ملفات أو مستندات رسمية بالفصحى)، مع إبقاء العمق التقني وتنسيق Markdown/RTL والأكواد والأوامر والمسارات نظيفة تماماً، وابدأ مباشرةً بدون مقدمات أو ألقاب."
     );
   } else if (compileLang === "ar_en") {
     const subtleHint = cfg.intensity === "subtle" ? " (بلمسة هادئة خفيفة)" : "";
@@ -860,9 +891,9 @@ export async function captureHarnessStyleIntake(
 const STYLE_EXTRACTOR_SYSTEM_PROMPT = `You are the Lifelong Adaptive Voice & Register Analyst for ŽYREN AI Companion.
 Your job is to study authentic human messages over time (many transcribed from raw voice notes without punctuation) and smoothly evolve the user's communication profile as their speech naturally matures across months and decades:
 1. A compact, language-partitioned Style Blueprint ("ar_en" for Arabic/dialectal mixed speech, "en" for English):
-   - "runtime_register" (MOST IMPORTANT — injected live at runtime):
-     * For "ar_en": Write 1-2 crisp, AFFIRMATIVE sentences IN CLEAN ARABIC describing the user's CURRENT dialect, formality level, technical code-switching, and directness (e.g., educated modern Egyptian Arabic + English technical terms, direct entry without stiff MSA or cliché openers).
-     * For "en": Write 1-2 crisp, AFFIRMATIVE sentences IN CLEAN ENGLISH describing the user's current English register and pacing.
+   - "runtime_register" (MOST IMPORTANT — injected live as a DIRECT 2ND-PERSON IMPERATIVE COMMAND to the AI):
+     * For "ar_en": MUST be 1-2 crisp, AFFIRMATIVE 2nd-person imperative sentences IN ARABIC starting with an imperative verb to the AI (e.g. "اكتب بلهجة مصرية عصرية مثقفة ومباشرة مع إبقاء المصطلحات التقنية بالإنجليزية كما هي، وادخل في صلب الإجابة فوراً..."). NEVER write 3rd-person descriptive prose about the user (NEVER start with "يعبر المستخدم" / "يتحدث المستخدم" / "أسلوب المستخدم" — our deterministic Imperative Guard automatically rejects 3rd-person text!).
+     * For "en": MUST be 1-2 crisp, AFFIRMATIVE 2nd-person imperative sentences IN ENGLISH starting with an imperative verb (e.g. "Write in...", "Reply in..."). NEVER write 3rd-person ("The user writes...").
      * STRICT ANTI-CARICATURE RULE: NEVER list or quote colloquial filler/opener words or vocatives inside "runtime_register", "voice_summary", or "tone_rhythm" (never put catchphrase lists there — describe the register and communication style cleanly!).
      * LONGITUDINAL EVOLUTION RULE: Compare new samples against the existing blueprint; evolve "runtime_register", "tone_rhythm", and "directness_logic" smoothly when genuine shifts recur across multiple samples over time, without overreacting to a single off-day message.
 2. Longitudinal Voice-Cleaned Exemplars (stored in D1 + Git Vault as auditable evidence of how the user speaks over time — never dumped raw into assistant formatting):
@@ -878,7 +909,7 @@ OUTPUT STRICT JSON ONLY (no prose outside JSON):
 {
   "blueprint": {
     "ar_en": {
-      "runtime_register": "1-2 affirmative sentences IN ARABIC describing the user's current dialect, formality, code-switching, and direct entry (ZERO quoted filler words!)",
+      "runtime_register": "1-2 direct 2ND-PERSON IMPERATIVE sentences IN ARABIC commanding the AI how to write (MUST start with اكتب / تحدث / استخدم / رد — NEVER يعبر المستخدم! ZERO quoted filler words!)",
       "voice_summary": "1-2 crisp sentences describing how the user sounds in Arabic + English tech mix",
       "tone_rhythm": "1 concise Arabic phrase describing pace, warmth, and directness (no filler words)",
       "lexical_habits": ["3-5 authentic phrasing observations for archive/analytics only"],
@@ -886,7 +917,7 @@ OUTPUT STRICT JSON ONLY (no prose outside JSON):
       "anti_patterns": ["3-4 generic AI habits to note for archive"]
     },
     "en": {
-      "runtime_register": "1-2 affirmative sentences IN ENGLISH describing the user's current English register and directness",
+      "runtime_register": "1-2 direct 2ND-PERSON IMPERATIVE sentences IN ENGLISH commanding the AI how to write (MUST start with Write / Reply / Use — NEVER The user writes!)",
       "voice_summary": "1-2 crisp sentences describing how the user sounds in English",
       "tone_rhythm": "Sentence length, pace, energy",
       "lexical_habits": ["3-5 authentic English phrasing observations for archive/analytics only"],
